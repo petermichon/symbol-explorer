@@ -17,9 +17,9 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   edges are the alternative if that is not enough. This is structural work,
   not micro-optimization; defer until lag is a real blocker.
 
-- [ ] **Tauri: packaging** — value 3 / effort 2
-  Produce installers for Linux/macOS/Windows, including per-platform Go
-  sidecars. CI type-checks the crate; signing/updates can wait.
+- [ ] **Tauri: release automation** — value 2 / effort 2
+  Build installers per platform in CI, sign/notarize where needed, and add an
+  update flow. Local `.deb` packaging works.
 
 ## Parsing and ingestion
 

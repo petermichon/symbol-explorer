@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "Symbol Explorer",
+  "mainBinaryName": "symbol-explorer",
   "version": "0.1.0",
   "identifier": "com.petermichon.symbol-explorer",
   "build": {
@@ -28,6 +29,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "shortDescription": "Symbol access coverage for TypeScript and Go codebases",
+    "longDescription": "Explore which symbols are in scope for every top-level declaration in TypeScript and Go projects.",
+    "category": "DeveloperTool",
     "externalBin": ["binaries/go-extractor"],
     "icon": [
       "icons/32x32.png",

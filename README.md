@@ -107,6 +107,16 @@ API:
 the Tauri Linux dependencies (WebKitGTK 4.1, GTK 3, libsoup 3). The Linux folder
 picker is the native GTK chooser.
 
+Build an installable package with:
+
+```bash
+npm run tauri:build                                  # all formats
+npm run tauri:build -- --bundles deb                 # just the .deb
+```
+
+The Linux bundle lands in `src-tauri/target/release/bundle/deb/`. It embeds the
+frontend and includes the `go-extractor` sidecar.
+
 ## Development
 
 ```bash
