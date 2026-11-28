@@ -104,8 +104,8 @@ API:
 
 `npm run build:sidecar` compiles the Go extractor into `src-tauri/binaries/`;
 `tauri dev`/`tauri build` run it automatically. Prerequisites are Rust, Go, and
-the Tauri Linux dependencies (WebKitGTK 4.1, GTK 3, libsoup 3). On Linux the
-folder picker uses the XDG desktop portal.
+the Tauri Linux dependencies (WebKitGTK 4.1, GTK 3, libsoup 3). The Linux folder
+picker is the native GTK chooser.
 
 ## Development
 
