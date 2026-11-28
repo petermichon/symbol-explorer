@@ -1685,6 +1685,16 @@ function App() {
     let draggedEmptyModule: string | null = null;
     let draggedEmptyOffset: { x: number; y: number } | null = null;
 
+    // Coalesce interaction redraws into one per animation frame.
+    let drawFrame: number | null = null;
+    const requestDraw = () => {
+      if (drawFrame !== null) return;
+      drawFrame = requestAnimationFrame(() => {
+        drawFrame = null;
+        draw();
+      });
+    };
+
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
@@ -1703,7 +1713,7 @@ function App() {
         (mouseY - transformRef.current.y) * (newK / transformRef.current.k);
       transformRef.current.k = newK;
 
-      draw();
+      requestDraw();
     };
 
     canvas.addEventListener("wheel", handleWheel);
@@ -1771,9 +1781,7 @@ function App() {
     simulationRef.current = simulation;
 
     simulation.on("tick", () => {
-      draw();
       if (viewMode === "poly-blocks") {
-        let anyAnimating = false;
         filteredNodes.forEach((node: any) => {
           if (node._snapTarget) {
             const dx = node._snapTarget.x - node.x;
@@ -1790,12 +1798,11 @@ function App() {
             } else {
               node.x += dx * 0.2;
               node.y += dy * 0.2;
-              anyAnimating = true;
             }
           }
         });
-        if (anyAnimating) draw();
       }
+      draw();
     });
 
     // Stop simulation if locked
@@ -1812,6 +1819,38 @@ function App() {
       context.clearRect(0, 0, widthRef.current, heightRef.current);
       context.translate(transformRef.current.x, transformRef.current.y);
       context.scale(transformRef.current.k, transformRef.current.k);
+
+        // Visible world rectangle (with a margin) for culling.
+        const viewTransform = transformRef.current;
+        const viewMargin = 80;
+        const viewLeft = -viewTransform.x / viewTransform.k - viewMargin;
+        const viewTop = -viewTransform.y / viewTransform.k - viewMargin;
+        const viewRight =
+          (widthRef.current - viewTransform.x) / viewTransform.k + viewMargin;
+        const viewBottom =
+          (heightRef.current - viewTransform.y) / viewTransform.k + viewMargin;
+
+        const rectInView = (
+          minX: number,
+          minY: number,
+          maxX: number,
+          maxY: number,
+        ) =>
+          maxX >= viewLeft &&
+          minX <= viewRight &&
+          maxY >= viewTop &&
+          minY <= viewBottom;
+
+        const segmentInView = (
+          p1: { x: number; y: number },
+          p2: { x: number; y: number },
+        ) =>
+          rectInView(
+            Math.min(p1.x, p2.x),
+            Math.min(p1.y, p2.y),
+            Math.max(p1.x, p2.x),
+            Math.max(p1.y, p2.y),
+          );
 
       // Draw boundary circle
       if (viewMode !== "poly-blocks") {
@@ -1888,6 +1927,21 @@ function App() {
         }
 
         nodesByFile.forEach((nodes, uniqueKey) => {
+          // Skip groups entirely outside the visible world rectangle.
+          if (nodes.length > 0) {
+            let minX = Infinity, minY = Infinity;
+            let maxX = -Infinity, maxY = -Infinity;
+            for (const node of nodes) {
+              if (node.x < minX) minX = node.x;
+              if (node.y < minY) minY = node.y;
+              if (node.x > maxX) maxX = node.x;
+              if (node.y > maxY) maxY = node.y;
+            }
+            if (!rectInView(minX - 40, minY - 40, maxX + 40, maxY + 40)) {
+              return;
+            }
+          }
+
           // Get folder color for this group
           const folder =
             nodes.length > 0
@@ -3256,7 +3310,22 @@ function App() {
 
         // Segments shared between pass-through connections are stroked only once
         const strokedSegments = new Set<string>();
-        const strokeSegment = (
+
+
+        // Batch segments by paint style and flush once per style. This turns
+        // thousands of individual stroke() calls into a few dozen.
+        const segmentBuckets = new Map<
+          string,
+          {
+            color: string;
+            width: number;
+            alpha: number;
+            dashed: boolean;
+            points: number[];
+          }
+        >();
+
+        const queueSegment = (
           p1: { x: number; y: number },
           p2: { x: number; y: number },
           color: string,
@@ -3264,17 +3333,36 @@ function App() {
           alpha: number,
           dashed: boolean = false,
         ) => {
+          if (!segmentInView(p1, p2)) return;
+
           const key = `${p1.x},${p1.y}->${p2.x},${p2.y}${dashed ? "|dashed" : ""}`;
           if (strokedSegments.has(key)) return;
           strokedSegments.add(key);
-          context.beginPath();
-          context.moveTo(p1.x, p1.y);
-          context.lineTo(p2.x, p2.y);
-          context.setLineDash(dashed ? [4, 4] : []);
-          context.strokeStyle = color;
-          context.lineWidth = width;
-          context.globalAlpha = alpha;
-          context.stroke();
+
+          const styleKey = `${color}|${width}|${alpha}|${dashed ? 1 : 0}`;
+          let bucket = segmentBuckets.get(styleKey);
+          if (!bucket) {
+            bucket = { color, width, alpha, dashed, points: [] };
+            segmentBuckets.set(styleKey, bucket);
+          }
+          bucket.points.push(p1.x, p1.y, p2.x, p2.y);
+        };
+
+        const flushSegments = () => {
+          segmentBuckets.forEach((bucket) => {
+            const points = bucket.points;
+            if (points.length === 0) return;
+            context.beginPath();
+            for (let i = 0; i < points.length; i += 4) {
+              context.moveTo(points[i], points[i + 1]);
+              context.lineTo(points[i + 2], points[i + 3]);
+            }
+            context.setLineDash(bucket.dashed ? [4, 4] : []);
+            context.strokeStyle = bucket.color;
+            context.lineWidth = bucket.width;
+            context.globalAlpha = bucket.alpha;
+            context.stroke();
+          });
           context.setLineDash([]);
           context.globalAlpha = 1;
         };
@@ -3435,7 +3523,7 @@ function App() {
                 ty: points[i + 1].y,
                 label: i === 0 ? label : "",
               });
-              strokeSegment(
+              queueSegment(
                 points[i],
                 points[i + 1],
                 edgeColor,
@@ -3520,7 +3608,7 @@ function App() {
               ty: points[i + 1].y,
               label: i === 0 ? edge.label : "",
             });
-            strokeSegment(points[i], points[i + 1], namedColor, 2, namedAlpha, isTypeOnly);
+            queueSegment(points[i], points[i + 1], namedColor, 2, namedAlpha, isTypeOnly);
           }
         });
 
@@ -3547,13 +3635,6 @@ function App() {
             targetY = edge.source.y + (dy / distance) * (distance - offset);
           }
 
-          context.beginPath();
-          context.moveTo(edge.source.x, edge.source.y);
-          context.lineTo(targetX, targetY);
-          context.strokeStyle = colorScale(
-            folderMap.get(edge.source.id) || "root",
-          ) as string;
-          context.lineWidth = 2;
           const symbolKey = `symbol:${edge.source.id}->${targetKey}`;
           fileEdgeLines.push({ key: symbolKey, sx: edge.source.x, sy: edge.source.y, tx: targetX, ty: targetY, label: edge.label });
           const isOutgoingFromHovered =
@@ -3561,13 +3642,18 @@ function App() {
           const isOutgoingFromSelected =
             selectedNodeId && edge.source.id === selectedNodeId;
           const isEdgeHovered = hoveredEdgeIds.has(symbolKey);
-          context.globalAlpha =
+          queueSegment(
+            { x: edge.source.x, y: edge.source.y },
+            { x: targetX, y: targetY },
+            colorScale(folderMap.get(edge.source.id) || "root") as string,
+            2,
             isOutgoingFromHovered || isOutgoingFromSelected || isEdgeHovered
               ? 1
-              : edgeOpacity;
-          context.stroke();
-          context.globalAlpha = 1;
+              : edgeOpacity,
+          );
         });
+
+        flushSegments();
 
         fileLevelEdgesRef.current = fileEdgeLines;
 
@@ -3869,7 +3955,7 @@ function App() {
         transformRef.current.x += dx;
         transformRef.current.y += dy;
         panStart = { x: event.clientX, y: event.clientY };
-        draw();
+        requestDraw();
         return;
       }
 
@@ -3891,7 +3977,7 @@ function App() {
           const s = 15;
           polyBlocksRectsRef.current.rects.set(draggedEmptyModule, { x0: anchor.x - s, y0: anchor.y - s, x1: anchor.x + s, y1: anchor.y + s });
         }
-        draw();
+        requestDraw();
         return;
       }
       if (draggedGroup) {
@@ -3901,7 +3987,7 @@ function App() {
             n.y = mouseY + n._dragOffset.y;
           }
         });
-        draw();
+        requestDraw();
         return;
       }
       if (draggedNode) {
@@ -3912,7 +3998,7 @@ function App() {
           draggedNode.fx = mouseX;
           draggedNode.fy = mouseY;
         }
-        draw();
+        requestDraw();
         return;
       }
 
@@ -4025,25 +4111,25 @@ function App() {
             : hoveredEdgesList.length > 0
               ? "pointer"
               : "default";
-        draw();
+        requestDraw();
       }
 
       // Clear edge hover if node is hovered
       if (found) {
         setHoveredEdges([]);
-        draw();
+        requestDraw();
       } else if (hoveredEmptyModule) {
         setHoveredEdges([]);
         canvas.style.cursor = "pointer";
-        draw();
+        requestDraw();
       } else {
         setHoveredEdges(hoveredEdgesList);
         if (hoveredEdgesList.length > 0) {
           canvas.style.cursor = "pointer";
-          draw();
+          requestDraw();
         } else {
           canvas.style.cursor = "default";
-          draw();
+          requestDraw();
         }
       }
     };
@@ -4080,7 +4166,7 @@ function App() {
         if (dx * dx + dy * dy < pickRadius) {
           handleSelectSymbol(node.id);
           nodeClicked = true;
-          draw();
+          requestDraw();
           break;
         }
       }
@@ -4088,7 +4174,7 @@ function App() {
       // Deselect if clicking on empty space
       if (!nodeClicked) {
         setSelectedNodeId(null);
-        draw();
+        requestDraw();
       }
 
       // Check for node hit → single drag
@@ -4219,7 +4305,7 @@ function App() {
         if (viewMode === "poly-blocks") savePolyBlocksPositions(filteredNodes);
         draggedEmptyModule = null;
         draggedEmptyOffset = null;
-        draw();
+        requestDraw();
       } else if (draggedGroup) {
         draggedGroup.forEach((n: any) => {
           n._dragOffset = undefined;
@@ -4284,7 +4370,7 @@ function App() {
           simulationRef.current.alphaTarget(0);
         }
       }
-      draw();
+      requestDraw();
     };
 
     canvas.addEventListener("mouseleave", handleMouseLeave);
@@ -4296,6 +4382,10 @@ function App() {
     canvas.addEventListener("contextmenu", handleContextMenu);
 
     return () => {
+      if (drawFrame !== null) {
+        cancelAnimationFrame(drawFrame);
+        drawFrame = null;
+      }
       window.removeEventListener("resize", handleResize);
       if (simulationRef.current) {
         simulationRef.current.stop();
