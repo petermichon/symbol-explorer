@@ -39,7 +39,12 @@ import {
 import "./index.css";
 import type { ParsedData, UnresolvedImport } from "./browserParser";
 import { parseProjectInWorker } from "./parserClient";
-import { createGraphDocument, parseGraphDocument, parsedDataFromNodes } from "./graphDocument";
+import {
+  createGraphDocument,
+  parseGraphDocument,
+  parsedDataFromNodes,
+  type GraphDocument,
+} from "./graphDocument";
 import {
   shouldSkipDirectory,
   isIgnoredPath,
@@ -60,6 +65,11 @@ import {
   parseEdgeFilters,
   type EdgeFilters,
 } from "./edgeFilters";
+import {
+  isTauri,
+  pickNativeDirectory,
+  loadNativeProject as loadTauriProject,
+} from "./tauri";
 
 // Migrate the old single intra-edge toggle into category filters.
 function loadInitialEdgeFilters(): EdgeFilters {
@@ -90,6 +100,7 @@ import { openDirectoryDB } from "./directoryStore";
 
 
 function App() {
+  const runningInTauri = isTauri();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const resizeRef = useRef<(() => void) | null>(null);
   const sidebarOpenRef = useRef(false);
@@ -308,6 +319,23 @@ function App() {
     setExpandedModules(state.expandedModules);
   }, []);
 
+  const applyGraphDocument = useCallback(
+    (document: GraphDocument, stateKey: string) => {
+      setParsedData(
+        document.parsed ??
+          parsedDataFromNodes(document.nodes, document.edges),
+      );
+      setCustomData({ nodes: document.nodes, edges: document.edges });
+      setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
+      setProjectRoot(document.root);
+      setDirectoryHandle(null);
+      setSelectedNodeId(null);
+      setCurrentProjectId(stateKey);
+      applyProjectUiState(stateKey);
+    },
+    [applyProjectUiState],
+  );
+
 
 
   function savePolyBlocksPositions(nodes: any[]) {
@@ -409,6 +437,7 @@ function App() {
   const [projectRoot, setProjectRoot] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [directoryHandle, setDirectoryHandle] = useState<any>(null);
+  const [nativeProjectRoot, setNativeProjectRoot] = useState<string | null>(null);
   const [savedDirectories, setSavedDirectories] = useState<any[]>([]);
   const [showDirectoryDropdown, setShowDirectoryDropdown] = useState(false);
   const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0 });
@@ -1107,7 +1136,57 @@ function App() {
     [],
   );
 
+  const loadNativeProject = useCallback(
+    async (root: string) => {
+      setIsLoading(true);
+      try {
+        const project = await loadTauriProject(root);
+        setNativeProjectRoot(root);
+
+        if (project.kind === "go") {
+          if (!project.graph) throw new Error("Go extractor returned no graph");
+          const document = parseGraphDocument(project.graph);
+          applyGraphDocument(
+            document,
+            uiStateKeyForDirectory(`tauri:${root}`),
+          );
+          return;
+        }
+
+        const stateKey = uiStateKeyForDirectory(`tauri:${root}`);
+        setCurrentProjectId(stateKey);
+        applyProjectUiState(stateKey);
+
+        const rootName =
+          root.split(/[\\/]/).filter(Boolean).pop() || root;
+        await loadDirectoryData(
+          null,
+          project.files,
+          new Map(project.configs.map((file) => [file.path, file.content])),
+          rootName,
+        );
+      } catch (err) {
+        console.error("Error loading native project:", err);
+        alert("Error loading project: " + (err as Error).message);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [applyGraphDocument, applyProjectUiState, loadDirectoryData],
+  );
+
   const handleDirectoryPicker = useCallback(async () => {
+    if (runningInTauri) {
+      try {
+        const root = await pickNativeDirectory();
+        if (root) await loadNativeProject(root);
+      } catch (err) {
+        console.error("Native directory picker error:", err);
+        alert("Error opening project: " + (err as Error).message);
+      }
+      return;
+    }
+
     try {
       setIsLoading(true);
       const dirHandle = await (window as any).showDirectoryPicker({
@@ -1179,7 +1258,7 @@ function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [applyProjectUiState, loadDirectoryData]);
+  }, [applyProjectUiState, loadDirectoryData, loadNativeProject, runningInTauri]);
 
   const handleFallbackFileSelect = useCallback(
     async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1270,19 +1349,10 @@ function App() {
       try {
         setIsLoading(true);
         const document = parseGraphDocument(await file.text());
-        setParsedData(
-          document.parsed ??
-            parsedDataFromNodes(document.nodes, document.edges),
+        applyGraphDocument(
+          document,
+          uiStateKeyForGraphJson(document.root),
         );
-        setCustomData({ nodes: document.nodes, edges: document.edges });
-        setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
-        setProjectRoot(document.root);
-        const stateKey = uiStateKeyForGraphJson(document.root);
-        setCurrentProjectId(stateKey);
-        applyProjectUiState(stateKey);
-        // The graph no longer corresponds to the picked directory.
-        setDirectoryHandle(null);
-        setSelectedNodeId(null);
         setShowDirectoryDropdown(false);
         console.log(
           `Loaded graph JSON ${file.name}: ${document.nodes.length} nodes, ${document.edges.length} edges`,
@@ -1293,7 +1363,7 @@ function App() {
         setIsLoading(false);
       }
     },
-    [applyProjectUiState],
+    [applyGraphDocument],
   );
 
   const handleToggleDropdown = useCallback(() => {
@@ -1425,6 +1495,15 @@ function App() {
   }, []);
 
   const handleRefresh = useCallback(async () => {
+    if (runningInTauri) {
+      if (!nativeProjectRoot) {
+        alert("No project selected. Please open a project first.");
+        return;
+      }
+      await loadNativeProject(nativeProjectRoot);
+      return;
+    }
+
     if (!directoryHandle) {
       alert("No directory selected. Please select a directory first.");
       return;
@@ -1436,7 +1515,14 @@ function App() {
 
     // Restore visibility states
     setHiddenPaths(savedHiddenPaths);
-  }, [directoryHandle, loadDirectoryData, hiddenPaths]);
+  }, [
+    directoryHandle,
+    hiddenPaths,
+    loadDirectoryData,
+    loadNativeProject,
+    nativeProjectRoot,
+    runningInTauri,
+  ]);
 
   useEffect(() => {
     if (!canvasRef.current) return;
@@ -4512,7 +4598,7 @@ function App() {
               <Tooltip content="Refresh">
                 <button
                   onClick={handleRefresh}
-                  disabled={isLoading || !directoryHandle}
+                  disabled={isLoading || (!directoryHandle && !nativeProjectRoot)}
                   className="p-2 text-neutral-400 hover:text-neutral-200 hover:bg-neutral-700 rounded-lg cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw size={16} />
@@ -4703,27 +4789,33 @@ function App() {
             <div className="p-2 border-b border-neutral-700">
               <button
                 onClick={handleDirectoryPicker}
-                disabled={!supportsFileSystemAccess}
+                disabled={!supportsFileSystemAccess && !runningInTauri}
                 className="w-full text-left px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700 rounded flex items-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-default"
               >
                 <FolderGit2 size={14} />
-                <span>Connect Folder</span>
+                <span>
+                  {runningInTauri ? "Open Project" : "Connect Folder"}
+                </span>
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                {...({ webkitdirectory: "" } as any)}
-                multiple
-                onChange={handleFallbackFileSelect}
-                className="hidden"
-              />
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                className="w-full text-left px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-2"
-              >
-                <FolderOpen size={14} />
-                <span>Open Folder</span>
-              </button>
+              {!runningInTauri && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    {...({ webkitdirectory: "" } as any)}
+                    multiple
+                    onChange={handleFallbackFileSelect}
+                    className="hidden"
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full text-left px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-2"
+                  >
+                    <FolderOpen size={14} />
+                    <span>Open Folder</span>
+                  </button>
+                </>
+              )}
               <input
                 ref={graphJsonInputRef}
                 type="file"

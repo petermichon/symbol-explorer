@@ -83,6 +83,27 @@ edges across files; `_test.go` symbols stay in the graph but are never import
 targets. Build constraints for the host platform are honored. `replace`
 directives and `go.work` roots are not followed.
 
+## Desktop (Tauri)
+
+The same viewer runs natively with a real directory picker:
+
+```bash
+npm run tauri:dev
+npm run tauri:build
+```
+
+**Open Project** works like the web picker but without the File System Access
+API:
+
+- a TypeScript project is read natively and still parsed by the bundled TS
+  compiler in the webview
+- a directory with a `go.mod` is sent to the bundled `go-extractor` sidecar,
+  and the resulting graph JSON is loaded
+
+`npm run build:sidecar` compiles the Go extractor into `src-tauri/binaries/`;
+`tauri dev`/`tauri build` run it automatically. Prerequisites are Rust, Go, and
+the Tauri Linux dependencies (WebKitGTK 4.1, GTK 3, libsoup 3). On Linux the
+folder picker uses the XDG desktop portal.
 
 ## Development
 
@@ -90,6 +111,7 @@ directives and `go.work` roots are not followed.
 npm test          # parser, graph-document and layout tests
 npm run build     # required before the UI tests
 npm run test:e2e  # Playwright smoke tests against the production build
+npm run tauri:dev # native shell (builds the Go sidecar first)
 ```
 
 CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
@@ -97,6 +119,7 @@ CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 ## Features
 
 - Loads a local project directory and parses it with the TypeScript compiler
+- Native Tauri shell: native Open Project, Go extractor sidecar, no Chromium dependency
 - Skips `node_modules`, dot directories, root build output, and `.d.ts` files so real projects open quickly
 - Parses in a Web Worker; the 3.4 MB TypeScript compiler loads only when a project is opened
 - Resolves `tsconfig.json` `paths` / `baseUrl` aliases (`@/*`, `$lib/*`, …)

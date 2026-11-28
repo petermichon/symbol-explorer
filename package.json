@@ -11,10 +11,15 @@
     "preview": "vite preview",
     "extract": "tsx scripts/extract.ts",
     "audit": "tsx scripts/audit.ts",
+    "build:sidecar": "node scripts/build-sidecar.mjs",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "test": "tsx tests/parser.test.ts",
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "d3": "^7.9.0",
     "lucide-react": "^1.22.0",
     "react": "^18.3.1",
@@ -24,6 +29,7 @@
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.1",
+    "@tauri-apps/cli": "^2.13.0",
     "@types/d3": "^7.4.3",
     "@types/node": "^20.14.0",
     "@types/react": "^18.3.3",

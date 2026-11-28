@@ -59,28 +59,47 @@ func main() {
 		os.Exit(1)
 	}
 
-	outPath, err := filepath.Abs(out)
-	if err != nil {
-		outPath = out
-	}
-	if err := os.WriteFile(outPath, append(data, '\n'), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+	jsonToStdout := out == "-"
+
+	if jsonToStdout {
+		if _, err := os.Stdout.Write(append(data, '\n')); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+	} else {
+		outPath, err := filepath.Abs(out)
+		if err != nil {
+			outPath = out
+		}
+		if err := os.WriteFile(outPath, append(data, '\n'), 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		}
+		out = outPath
 	}
 
 	for _, warning := range summary.Warnings {
 		fmt.Fprintln(os.Stderr, "warning:", warning)
 	}
 
-	fmt.Printf("Extracted %d files in %d packages\n", summary.Files, summary.Packages)
-	fmt.Printf("  %d nodes, %d edges\n", summary.Nodes, summary.Edges)
+	// Keep stdout clean when the document is written there.
+	report := os.Stdout
+	if jsonToStdout {
+		report = os.Stderr
+	}
+	fmt.Fprintf(report, "Extracted %d files in %d packages\n", summary.Files, summary.Packages)
+	fmt.Fprintf(report, "  %d nodes, %d edges\n", summary.Nodes, summary.Edges)
 	if summary.Unresolved > 0 {
-		fmt.Printf("  %d unresolved internal imports\n", summary.Unresolved)
+		fmt.Fprintf(report, "  %d unresolved internal imports\n", summary.Unresolved)
 	}
 	if summary.ModulePath == "" {
-		fmt.Println("  module: (none)")
+		fmt.Fprintln(report, "  module: (none)")
 	} else {
-		fmt.Printf("  module: %s\n", summary.ModulePath)
+		fmt.Fprintf(report, "  module: %s\n", summary.ModulePath)
 	}
-	fmt.Printf("Wrote %s (schema v%d)\n", outPath, doc.SchemaVersion)
+	if jsonToStdout {
+		fmt.Fprintf(report, "Wrote JSON to stdout (schema v%d)\n", doc.SchemaVersion)
+	} else {
+		fmt.Fprintf(report, "Wrote %s (schema v%d)\n", out, doc.SchemaVersion)
+	}
 }
