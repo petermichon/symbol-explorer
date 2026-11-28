@@ -110,12 +110,14 @@ picker is the native GTK chooser.
 Build an installable package with:
 
 ```bash
-npm run tauri:build                                  # all formats
-npm run tauri:build -- --bundles deb                 # just the .deb
+npm run tauri:build:deb        # Debian/Ubuntu
+npm run tauri:build:appimage   # portable, works on Fedora without rpm-build
+npm run tauri:build:rpm        # Fedora/RHEL (requires rpm-build)
 ```
 
-The Linux bundle lands in `src-tauri/target/release/bundle/deb/`. It embeds the
-frontend and includes the `go-extractor` sidecar.
+Artifacts land in `src-tauri/target/release/bundle/`. They embed the frontend
+and include the `go-extractor` sidecar. On Fedora the AppImage is the easiest
+option; the `.deb` is for Debian-based systems.
 
 ## Development
 
