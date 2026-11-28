@@ -1,6 +1,6 @@
 # Symbol Explorer
 
-Visualizes symbol-level access coverage of **TypeScript codebases** as an interactive graph.
+Visualizes symbol-level access coverage of **TypeScript and Go codebases** as an interactive graph.
 
 ## Concept
 
@@ -63,6 +63,27 @@ This is the contract future extractors (Go, Rust) and shells (Tauri) will share;
 see [`docs/graph-schema.md`](docs/graph-schema.md) for the field-by-field spec
 and `TODO.md` for the planned work.
 
+## Go extractor
+
+`go-extractor/` emits the same schema for Go modules, using only the standard
+library (no `go/packages` or network access):
+
+```bash
+cd go-extractor
+go run . ~/git/hardvoxel -o ../hardvoxel-go.json
+cd ..
+npm run audit -- hardvoxel-go.json
+```
+
+Then load `hardvoxel-go.json` with **Load Graph JSON**.
+
+Semantics: one node per package-level func/type/var/const; imports are
+file-scoped like TypeScript; symbols in the same package get `intra-package`
+edges across files; `_test.go` symbols stay in the graph but are never import
+targets. Build constraints for the host platform are honored. `replace`
+directives and `go.work` roots are not followed.
+
+
 ## Development
 
 ```bash
@@ -80,10 +101,11 @@ CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 - Parses in a Web Worker; the 3.4 MB TypeScript compiler loads only when a project is opened
 - Resolves `tsconfig.json` `paths` / `baseUrl` aliases (`@/*`, `$lib/*`, …)
 - Versioned graph JSON: extract from the CLI, export from the UI, reload without a directory
+- Go extractor (`go-extractor/`) emits the same document, stdlib only
 - Unresolved imports panel for specifiers that point at no source file
 - Multiple graph views: force simulation, circles, boxes, polygon/poly-block layouts, oriented rectangles, and parametric curve modes
 - Module and symbol tree sidebar with expand/collapse and hide/show
-- Optional same-file edge hiding to declutter large graphs
+- Optional same-file/package edge hiding to declutter large graphs
 - Symbol search that reveals hidden nodes and centers the graph on a match
 - Re-export routing through barrel modules; empty modules shown as draggable blocks
 - Drag nodes, zoom, and pan; color-coded by folder/module

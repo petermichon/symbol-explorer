@@ -5,11 +5,16 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
 
 ## Contract and extractors
 
-- [ ] **Go extractor** — value 4 / effort 3
-  Emit the same `schemaVersion: 1` document from `golang.org/x/tools/go/packages`
-  (packages = scope, package symbols = nodes, imports = edges). Can be a sidecar
-  binary; do not reimplement Go's type system in Rust. Start after the TS
-  extractor has been exercised on a few real repos.
+- [ ] **Go extractor: module edge cases** — value 2 / effort 2
+  `replace` directives, `go.work` multi-module roots, and cross-platform build
+  tag matrices are not followed. Add when a real project needs them.
+
+- [ ] **Go graph density** — value 3 / effort 3
+  `hardvoxel` produces 334 nodes / 18,613 edges (7,612 intra-package, 5,062
+  intra-file, 5,939 import). The intra-group toggle cuts the counts, but the
+  bundled file-level rendering still looks dense. Options: aggregate imports at
+  package level, connect only exported source symbols, or add an edge-type
+  filter.
 
 - [ ] **Tauri shell** — value 2 / effort 5
   Native directory access, file watching, caching, offline distribution. Keep

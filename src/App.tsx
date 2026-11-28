@@ -128,8 +128,11 @@ function App() {
     const saved = localStorage.getItem("edgeOpacity");
     return saved !== null ? JSON.parse(saved) : 0.5;
   });
-  const [showIntraFileEdges, setShowIntraFileEdges] = useState(() => {
-    const saved = localStorage.getItem("showIntraFileEdges");
+  const [showIntraEdges, setShowIntraEdges] = useState(() => {
+    // `showIntraFileEdges` was the original key before Go package edges.
+    const saved =
+      localStorage.getItem("showIntraEdges") ??
+      localStorage.getItem("showIntraFileEdges");
     return saved !== null ? JSON.parse(saved) : true;
   });
   const [groupCohesionStrength, setGroupCohesionStrength] = useState(1);
@@ -471,8 +474,13 @@ function App() {
     const visibleEmptyFileKeys = new Set(emptyFileGroups.map((g) => g.key));
 
     const visibleEdges = generatedEdges.filter((edge: any) => {
-      // Same-file edges are a clique per file; they dominate large graphs.
-      if (!showIntraFileEdges && edge.type === "intra-file") return false;
+      // Same-file / same-package edges are cliques; they dominate large graphs.
+      if (
+        !showIntraEdges &&
+        (edge.type === "intra-file" || edge.type === "intra-package")
+      ) {
+        return false;
+      }
 
       // Module-level source: the source file is a visible empty module
       if (edge.moduleSource) {
@@ -489,7 +497,7 @@ function App() {
     });
 
     return { filteredNodes: visibleNodes, filteredEdges: visibleEdges };
-  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, showIntraFileEdges]);
+  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, showIntraEdges]);
 
   const handleHoverPath = useCallback(
     (path: string | null, isFolder: boolean = false) => {
@@ -4190,11 +4198,8 @@ function App() {
   }, [edgeOpacity]);
 
   useEffect(() => {
-    localStorage.setItem(
-      "showIntraFileEdges",
-      JSON.stringify(showIntraFileEdges),
-    );
-  }, [showIntraFileEdges]);
+    localStorage.setItem("showIntraEdges", JSON.stringify(showIntraEdges));
+  }, [showIntraEdges]);
 
   useEffect(() => {
     localStorage.setItem("groupCohesionStrength", JSON.stringify(groupCohesionStrength));
@@ -4862,17 +4867,16 @@ function App() {
           <div>
             <label className="flex items-center justify-between gap-3 text-sm text-neutral-400 cursor-pointer select-none">
               <span>
-                Show same-file edges
+                Show same-file/package edges
                 <span className="block text-xs text-neutral-500">
-                  They dominate edge counts; hide them to declutter large graphs
+                  Per-file and per-package cliques dominate edge counts; hide
+                  them to declutter
                 </span>
               </span>
               <input
                 type="checkbox"
-                checked={showIntraFileEdges}
-                onChange={(event) =>
-                  setShowIntraFileEdges(event.target.checked)
-                }
+                checked={showIntraEdges}
+                onChange={(event) => setShowIntraEdges(event.target.checked)}
                 className="h-4 w-4 shrink-0 accent-neutral-400 cursor-pointer"
               />
             </label>

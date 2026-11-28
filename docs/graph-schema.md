@@ -70,7 +70,7 @@ Node ids must be unique. The CLI audit rejects duplicates.
 | `id` | no | Stable id, for deduplication and hover state. |
 | `source` | yes | A node id, or a file path when `moduleSource` is true. |
 | `target` | yes | A node id. |
-| `type` | yes | `import`, `wildcard`, `type`, `re-export`, `intra-file`, `dynamic`. |
+| `type` | yes | `import`, `wildcard`, `type`, `re-export`, `intra-file`, `intra-package`, `dynamic`. |
 | `label` | no | Human label used by the UI (`"default import"`, `"type-only import"`, …). |
 | `moduleSource` | no | `true` when `source` is a symbol-less file (barrel/empty module) rather than a symbol node. |
 | `defaultImport` | no | Edge came from a default import. |
@@ -80,9 +80,29 @@ Node ids must be unique. The CLI audit rejects duplicates.
 Semantics:
 
 - `intra-file` edges are bidirectional between top-level symbols in the same file.
+- `intra-package` edges connect top-level symbols across files in the same language package (Go); the viewer treats them like file-level edges.
 - `type` edges are erased at runtime and rendered dashed.
 - `dynamic` edges are attributed to the containing function when known.
 - Every non-`moduleSource` source and every target must exist in `nodes`.
+
+## Language notes
+
+### Go
+
+- One node per package-level `func`, `type`, `var` and `const`; methods are not
+  package-level identifiers and are omitted.
+- IDs are `<dir>/<file>.go.<Name>`.
+- Imports are file-scoped, exactly like TypeScript: every symbol declared in a
+  file can reach the exported symbols of that file's imports.
+- Package scope spans files: symbols in the same package get `intra-file` edges
+  within a file and `intra-package` edges across files.
+- `_test.go` symbols are part of the package graph but are never import targets;
+  `main` packages are never import targets.
+- `_ "pkg"` side-effect imports produce no edges, and `"C"` cgo imports are
+  ignored.
+- `parsed` is omitted; the viewer synthesizes the sidebar from nodes.
+- Build constraints are honored for the host platform. `replace` directives and
+  `go.work` multi-module roots are not followed.
 
 ## `parsed` (optional)
 

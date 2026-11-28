@@ -10,6 +10,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "extract": "tsx scripts/extract.ts",
+    "audit": "tsx scripts/audit.ts",
     "test": "tsx tests/parser.test.ts",
     "test:e2e": "playwright test"
   },

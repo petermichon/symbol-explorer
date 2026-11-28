@@ -21,3 +21,19 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
+
+  go-extractor:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-extractor
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-extractor/go.mod
+          cache: false
+
+      - run: go test ./...
+      - run: go build ./...

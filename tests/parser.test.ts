@@ -904,6 +904,24 @@ for (const code of [
   );
 }
 
+// Go package-level edges are a known type, not an unknown one.
+const packageEdgeDoc: any = JSON.parse(JSON.stringify(graphDocument));
+packageEdgeDoc.edges = [
+  {
+    id: "package-edge",
+    source: packageEdgeDoc.nodes[0].id,
+    target: packageEdgeDoc.nodes[1].id,
+    type: "intra-package",
+    label: "package",
+  },
+];
+assert(
+  !auditGraph(packageEdgeDoc).some(
+    (issue) => issue.code === "unknown-edge-type",
+  ),
+  "intra-package is a known edge type",
+);
+
 // --- Test: overloaded declarations produce unique node ids ---
 const overloadData = parseFilesMinimal([
   {

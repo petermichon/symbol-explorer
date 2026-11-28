@@ -14,6 +14,7 @@ const KNOWN_EDGE_TYPES = new Set([
   "type",
   "re-export",
   "intra-file",
+  "intra-package",
   "dynamic",
 ]);
 

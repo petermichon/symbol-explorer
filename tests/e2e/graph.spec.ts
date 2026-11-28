@@ -95,7 +95,7 @@ test("scopes hidden state per project", async ({ page }) => {
   expect(hiddenB).toBe("[]");
 });
 
-test("same-file edge toggle persists", async ({ page }) => {
+test("intra-group edge toggle persists", async ({ page }) => {
   await page.goto("/");
   await openMenuAndLoadJson(page, graphDocument("toggle-demo"));
 
@@ -104,7 +104,7 @@ test("same-file edge toggle persists", async ({ page }) => {
   await checkbox.uncheck({ force: true });
   await expect(checkbox).not.toBeChecked();
   expect(
-    await page.evaluate(() => localStorage.getItem("showIntraFileEdges")),
+    await page.evaluate(() => localStorage.getItem("showIntraEdges")),
   ).toBe("false");
 });
 
