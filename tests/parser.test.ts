@@ -1,7 +1,24 @@
 import { readFileSync, readdirSync, statSync } from "fs";
 import { join, extname } from "path";
 import { fileURLToPath } from "url";
-import { parseFilesMinimal, buildGraphFromMinimal, FileData } from "../src/browserParser.js";
+import {
+  parseFilesMinimal,
+  buildGraphFromMinimal,
+  findUnresolvedImports,
+  FileData,
+} from "../src/browserParser.js";
+import { findPathAliases } from "../src/projectConfig.js";
+import {
+  shouldSkipDirectory,
+  isIgnoredPath,
+  isTypeScriptSource,
+  isRootTsConfig,
+} from "../src/projectFiles.js";
+import {
+  createGraphDocument,
+  parseGraphDocument,
+  GRAPH_SCHEMA_VERSION,
+} from "../src/graphDocument.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = join(__filename, "..");
@@ -552,6 +569,239 @@ if (routeNode && signupPageNode) {
     assert(edge.defaultImport, "Route -> Signup edge is marked as default import");
   }
 }
+
+// --- Test: tsconfig path aliases ---
+const aliasOptions = {
+  aliases: { baseUrl: "", paths: { "@/*": ["./src/*"] } },
+};
+const aliasFiles: FileData[] = [
+  {
+    path: "src/app/main.ts",
+    content: `import { helper } from "@/lib/helper";\nexport function run() { helper(); }`,
+  },
+  {
+    path: "src/lib/helper.ts",
+    content: `export function helper() {}`,
+  },
+];
+const aliasData = parseFilesMinimal(aliasFiles, aliasOptions);
+const aliasGraph = buildGraphFromMinimal(aliasData, aliasOptions);
+
+const resolvedAliasImport = aliasData.imports.find((i) => i.source === "src/app/main.ts");
+assert(!!resolvedAliasImport, "alias import is resolved");
+if (resolvedAliasImport) {
+  assertEqual(resolvedAliasImport.target, "src/lib/helper.ts", "alias @/lib/helper resolves to src/lib/helper.ts");
+}
+const aliasRunNode = aliasGraph.nodes.find((n: any) => n.id.endsWith("app/main.ts.run"));
+const aliasHelperNode = aliasGraph.nodes.find((n: any) => n.id.endsWith("lib/helper.ts.helper"));
+if (aliasRunNode && aliasHelperNode) {
+  assert(
+    !!aliasGraph.edges.find((e: any) => e.source === aliasRunNode.id && e.target === aliasHelperNode.id),
+    "alias import produces run -> helper edge",
+  );
+}
+assertEqual(
+  parseFilesMinimal(aliasFiles).imports.length,
+  0,
+  "without aliases, @/ import is treated as external and dropped",
+);
+
+// --- Test: alias re-export chains ---
+const aliasBarrelFiles: FileData[] = [
+  { path: "src/index.ts", content: `export * from "@/lib/helper";` },
+  { path: "src/consumer.ts", content: `import { helper } from "@/index";\nexport function use() { helper(); }` },
+  { path: "src/lib/helper.ts", content: `export function helper() {}` },
+];
+const aliasBarrelData = parseFilesMinimal(aliasBarrelFiles, aliasOptions);
+const aliasBarrelGraph = buildGraphFromMinimal(aliasBarrelData, aliasOptions);
+const aliasUseNode = aliasBarrelGraph.nodes.find((n: any) => n.id.endsWith("consumer.ts.use"));
+const aliasBarrelHelperNode = aliasBarrelGraph.nodes.find((n: any) => n.id.endsWith("lib/helper.ts.helper"));
+if (aliasUseNode && aliasBarrelHelperNode) {
+  const edge = aliasBarrelGraph.edges.find(
+    (e: any) => e.source === aliasUseNode.id && e.target === aliasBarrelHelperNode.id,
+  );
+  assert(!!edge, "alias re-export chain produces use -> helper edge");
+  if (edge) {
+    assert(
+      JSON.stringify(edge.via) === JSON.stringify(["src/index.ts"]),
+      `alias re-export edge routes through src/index.ts, got ${JSON.stringify(edge.via)}`,
+    );
+  }
+}
+
+// --- Test: baseUrl-only resolution ---
+const baseUrlOptions = { aliases: { baseUrl: "src", paths: {} } };
+const baseUrlData = parseFilesMinimal(
+  [
+    { path: "src/app.ts", content: `import { helper } from "lib/helper";\nexport function run() { helper(); }` },
+    { path: "src/lib/helper.ts", content: `export function helper() {}` },
+  ],
+  baseUrlOptions,
+);
+const baseUrlImport = baseUrlData.imports.find((i) => i.source === "src/app.ts");
+assert(!!baseUrlImport, "baseUrl import is resolved");
+if (baseUrlImport) {
+  assertEqual(baseUrlImport.target, "src/lib/helper.ts", "baseUrl resolves lib/helper to src/lib/helper.ts");
+}
+
+// --- Test: tsconfig parsing (comments, trailing commas, extends) ---
+const configs = new Map<string, string>([
+  [
+    "tsconfig.json",
+    `{
+      // project config
+      "extends": "./tsconfig.base.json",
+      "compilerOptions": { "baseUrl": ".", },
+    }`,
+  ],
+  [
+    "tsconfig.base.json",
+    `{
+      "compilerOptions": {
+        "paths": { "@/*": ["./src/*",], },
+      },
+    }`,
+  ],
+]);
+const parsedAliases = findPathAliases(configs);
+assert(!!parsedAliases, "findPathAliases finds paths from extended config");
+if (parsedAliases) {
+  assertEqual(parsedAliases.baseUrl, "", "tsconfig baseUrl normalizes to project root");
+  assertEqual(parsedAliases.paths["@/*"]?.[0], "./src/*", "tsconfig paths are preserved");
+}
+assertEqual(findPathAliases(new Map()), undefined, "findPathAliases returns undefined without configs");
+
+// --- Test: which project files are parsed ---
+assert(shouldSkipDirectory("node_modules", false), "node_modules is skipped at any depth");
+assert(shouldSkipDirectory(".git", true), "dot directories are skipped");
+assert(shouldSkipDirectory("build", true), "root build output is skipped");
+assert(!shouldSkipDirectory("build", false), "nested src/build is kept");
+assert(!shouldSkipDirectory("src", true), "src is kept");
+assert(isIgnoredPath("node_modules/react/index.ts"), "fallback: node_modules path is skipped");
+assert(isIgnoredPath("dist/bundle.ts"), "fallback: root dist is skipped");
+assert(!isIgnoredPath("src/build/database.ts"), "fallback: src/build is kept");
+assert(isTypeScriptSource("a.ts"), "a.ts is a source");
+assert(isTypeScriptSource("a.tsx"), "a.tsx is a source");
+assert(!isTypeScriptSource("a.d.ts"), "declaration files are not sources");
+assert(isRootTsConfig("tsconfig.json"), "root tsconfig is recognized");
+assert(!isRootTsConfig("web/tsconfig.json"), "nested tsconfig is not used");
+
+// --- Test: non-code imports and explicit .ts specifiers ---
+const nonCodeData = parseFilesMinimal([
+  {
+    path: "src/routes/root.tsx",
+    content: `import styles from "./styles.css?url";\nimport data from "./data.json";\nexport function Root() {}`,
+  },
+]);
+assertEqual(nonCodeData.imports.length, 0, "non-code imports (css/json/query) are ignored");
+
+const explicitExtData = parseFilesMinimal([
+  {
+    path: "src/pipeline.test.ts",
+    content: `import { buildDatabase } from "./build/database.ts";\nexport function run() { buildDatabase(); }`,
+  },
+  { path: "src/build/database.ts", content: `export function buildDatabase() {}` },
+]);
+const explicitExtImport = explicitExtData.imports.find((i) => i.source === "src/pipeline.test.ts");
+assert(!!explicitExtImport, "explicit .ts import is resolved");
+if (explicitExtImport) {
+  assertEqual(explicitExtImport.target, "src/build/database.ts", "explicit .ts specifier keeps its target");
+}
+
+// --- Test: graph JSON document (schema v1) ---
+const graphDocument = createGraphDocument({
+  root: "demo",
+  parsed: aliasData,
+  nodes: aliasGraph.nodes,
+  edges: aliasGraph.edges,
+});
+assertEqual(graphDocument.schemaVersion, GRAPH_SCHEMA_VERSION, "graph document has schema version");
+assertEqual(graphDocument.root, "demo", "graph document keeps root name");
+assertEqual(graphDocument.language, "typescript", "graph document language is typescript");
+assert(!!graphDocument.parsed, "graph document includes parsed source model");
+assertEqual(graphDocument.nodes.length, aliasGraph.nodes.length, "graph document keeps all nodes");
+assertEqual(graphDocument.edges.length, aliasGraph.edges.length, "graph document keeps all edges");
+
+// D3 mutates the live objects: nodes gain x/index, edges point at node objects.
+const liveNode = aliasGraph.nodes[0] as any;
+liveNode.x = 123;
+liveNode.index = 0;
+const liveEdge = aliasGraph.edges[0] as any;
+liveEdge.source = liveNode;
+liveEdge.target = liveNode;
+liveEdge.index = 0;
+
+const exported = createGraphDocument({
+  root: "demo",
+  parsed: aliasData,
+  nodes: aliasGraph.nodes,
+  edges: aliasGraph.edges,
+});
+assertEqual(typeof exported.edges[0].source, "string", "exported edge source is a string id");
+assertEqual(typeof exported.edges[0].target, "string", "exported edge target is a string id");
+assert(!("index" in exported.edges[0]), "exported edge has no D3 index");
+assert(!("x" in exported.nodes[0]), "exported node has no D3 x");
+
+const roundTripped = parseGraphDocument(JSON.stringify(exported));
+assertEqual(roundTripped.nodes.length, exported.nodes.length, "round-trip keeps nodes");
+assertEqual(roundTripped.edges.length, exported.edges.length, "round-trip keeps edges");
+assertEqual(roundTripped.root, "demo", "round-trip keeps root");
+
+function expectThrow(fn: () => void, msg: string) {
+  try {
+    fn();
+    assert(false, msg);
+  } catch {
+    passed++;
+  }
+}
+expectThrow(() => parseGraphDocument("not json"), "invalid JSON is rejected");
+expectThrow(
+  () => parseGraphDocument(JSON.stringify({ ...exported, schemaVersion: 99 })),
+  "unsupported schema version is rejected",
+);
+expectThrow(
+  () => parseGraphDocument(JSON.stringify({ schemaVersion: 1, root: "x" })),
+  "document without nodes/edges is rejected",
+);
+
+// --- Test: unresolved import diagnostics ---
+const unresolvedData = parseFilesMinimal([
+  {
+    path: "src/a.ts",
+    content:
+      `import { b } from "./b";\n` +
+      `import { missing } from "./missing";\n` +
+      `import { ext } from "react";\n` +
+      `export function a() {}`,
+  },
+  { path: "src/b.ts", content: `export function b() {}` },
+]);
+const unresolved = findUnresolvedImports(unresolvedData);
+assertEqual(unresolved.length, 1, "exactly one unresolved project import");
+if (unresolved[0]) {
+  assertEqual(unresolved[0].source, "src/a.ts", "unresolved import keeps its source");
+  assertEqual(unresolved[0].specifier, "./missing", "unresolved import keeps the written specifier");
+}
+
+const diagnosticsDocument = createGraphDocument({
+  root: "demo",
+  parsed: unresolvedData,
+  nodes: [],
+  edges: [],
+  unresolved,
+});
+assertEqual(
+  diagnosticsDocument.diagnostics?.unresolvedImports.length,
+  1,
+  "graph document includes unresolved diagnostics",
+);
+const diagnosticsRoundTrip = parseGraphDocument(JSON.stringify(diagnosticsDocument));
+assertEqual(
+  diagnosticsRoundTrip.diagnostics?.unresolvedImports[0]?.specifier,
+  "./missing",
+  "diagnostics survive a graph document round-trip",
+);
 
 // --- Summary ---
 console.log(`\n${passed} passed, ${failed} failed`);

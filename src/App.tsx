@@ -28,13 +28,20 @@ import {
   ListOrdered,
   Cuboid,
   Layers2,
+  Search,
+  Download,
+  FileJson,
 } from "lucide-react";
 import "./index.css";
+import type { ParsedData, UnresolvedImport } from "./browserParser";
+import { parseProjectInWorker } from "./parserClient";
+import { createGraphDocument, parseGraphDocument } from "./graphDocument";
 import {
-  parseFilesMinimal,
-  ParsedData,
-  buildGraphFromMinimal,
-} from "./browserParser";
+  shouldSkipDirectory,
+  isIgnoredPath,
+  isTypeScriptSource,
+  isRootTsConfig,
+} from "./projectFiles";
 
 // Generic tree data structure
 export interface TreeNode<T = any> {
@@ -280,6 +287,7 @@ function App() {
     return saved !== null ? new Set(JSON.parse(saved)) : new Set();
   });
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [symbolSearch, setSymbolSearch] = useState("");
   const [hoveredEdges, setHoveredEdges] = useState<any[]>([]);
   const hoveredEdgesRef = useRef<any[]>([]);
   const [simulationLocked, setSimulationLocked] = useState(false);
@@ -1306,6 +1314,8 @@ function App() {
     edges: any[];
   } | null>(null);
   const [parsedData, setParsedData] = useState<ParsedData | null>(null);
+  const [unresolvedImports, setUnresolvedImports] = useState<UnresolvedImport[]>([]);
+  const [projectRoot, setProjectRoot] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [directoryHandle, setDirectoryHandle] = useState<any>(null);
   const [savedDirectories, setSavedDirectories] = useState<any[]>([]);
@@ -1314,6 +1324,7 @@ function App() {
   const folderButtonRef = useRef<HTMLButtonElement>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const graphJsonInputRef = useRef<HTMLInputElement>(null);
   const supportsFileSystemAccess = "showDirectoryPicker" in window;
 
   const { nodes: generatedNodes, edges: generatedEdges } = useMemo(
@@ -1461,6 +1472,73 @@ function App() {
   const handleSelectSymbol = useCallback((nodeId: string) => {
     setSelectedNodeId(nodeId);
   }, []);
+
+  const symbolSearchResults = useMemo(() => {
+    const query = symbolSearch.trim().toLowerCase();
+    if (!query) return [];
+
+    const matches: { node: any; rank: number }[] = [];
+    for (const node of generatedNodes) {
+      const label: string = node.data.label ?? "";
+      const index = label.toLowerCase().indexOf(query);
+      if (index === -1) continue;
+      matches.push({ node, rank: index === 0 ? 0 : 1 });
+    }
+
+    matches.sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        a.node.data.label.localeCompare(b.node.data.label),
+    );
+    return matches.slice(0, 50).map((match) => match.node);
+  }, [symbolSearch, generatedNodes]);
+
+  // Reveal the node's symbol, file and ancestor folders, then center the view
+  // on it. Search covers hidden symbols too.
+  const handleSearchJump = useCallback(
+    (node: any) => {
+      setHiddenSymbols((prev) => {
+        if (!prev.has(node.id)) return prev;
+        const next = new Set(prev);
+        next.delete(node.id);
+        return next;
+      });
+      setHiddenPaths((prev) => {
+        const folder: string = node.data.folder || "";
+        const file: string = node.data.file || "";
+        const filePath = file ? (folder ? `${folder}/${file}` : file) : folder;
+        const keys = [filePath.replace(".ts", "")];
+        const parts = folder.split("/");
+        for (let i = 1; i <= parts.length; i++) {
+          keys.push(parts.slice(0, i).join("/"));
+        }
+
+        let changed = false;
+        const next = new Set(prev);
+        for (const key of keys) {
+          if (next.delete(key)) changed = true;
+        }
+        return changed ? next : prev;
+      });
+
+      setSelectedNodeId(node.id);
+      setSymbolSearch("");
+
+      if (typeof node.x === "number" && typeof node.y === "number") {
+        const current = transformRef.current;
+        const centerX = window.innerWidth / 2 - (sidebarOpen ? 150 : 0);
+        transformRef.current = {
+          x: centerX - node.x * current.k,
+          y: window.innerHeight / 2 - node.y * current.k,
+          k: current.k,
+        };
+      }
+      if (drawRef.current) {
+        drawRef.current();
+      }
+    },
+    [sidebarOpen],
+  );
 
   // Sync selectedNodeId to ref for use in draw function
   useEffect(() => {
@@ -1864,10 +1942,13 @@ function App() {
     async (
       dirHandle: any | null,
       fallbackFiles?: { path: string; content: string }[],
+      fallbackConfigs?: Map<string, string>,
+      fallbackRoot?: string,
     ) => {
       try {
         setIsLoading(true);
         const files: { path: string; content: string }[] = [];
+        const configFiles = fallbackConfigs ?? new Map<string, string>();
 
         if (dirHandle) {
           async function* getFiles(
@@ -1876,15 +1957,15 @@ function App() {
           ): AsyncGenerator<{ path: string; content: string }> {
             for await (const entry of dirHandle.values()) {
               const entryPath = path ? `${path}/${entry.name}` : entry.name;
-              if (
-                entry.kind === "file" &&
-                (entry.name.endsWith(".ts") || entry.name.endsWith(".tsx"))
-              ) {
-                const file = await entry.getFile();
-                const content = await file.text();
-                yield { path: entryPath, content };
-              } else if (entry.kind === "directory") {
+              if (entry.kind === "directory") {
+                if (shouldSkipDirectory(entry.name, path === "")) continue;
                 yield* getFiles(entry, entryPath);
+              } else if (isRootTsConfig(entryPath)) {
+                const file = await entry.getFile();
+                configFiles.set(entryPath, await file.text());
+              } else if (isTypeScriptSource(entry.name)) {
+                const file = await entry.getFile();
+                yield { path: entryPath, content: await file.text() };
               }
             }
           }
@@ -1896,23 +1977,28 @@ function App() {
           files.push(...fallbackFiles);
         }
 
-        console.log(`Loaded ${files.length} TypeScript files`);
+        setProjectRoot(dirHandle?.name ?? fallbackRoot ?? "");
 
-        // Parse the files to get minimal data format
-        const data = parseFilesMinimal(files);
+        const { data, graph, aliases, unresolved } = await parseProjectInWorker(
+          files,
+          configFiles,
+        );
+        console.log(
+          `Loaded ${files.length} TypeScript files` +
+            (aliases ? ` with path aliases ${JSON.stringify(aliases)}` : " without path aliases"),
+        );
         console.log(
           `Parsed ${data.modules.length} modules, ${data.scripts.length} scripts, and ${data.imports.length} imports`,
         );
 
         setParsedData(data);
+        setUnresolvedImports(unresolved);
 
-        // Build graph data from minimal format
-        const graphData = buildGraphFromMinimal(data);
         console.log(
-          `Built ${graphData.nodes.length} nodes and ${graphData.edges.length} edges`,
+          `Built ${graph.nodes.length} nodes and ${graph.edges.length} edges`,
         );
 
-        setCustomData(graphData);
+        setCustomData(graph);
       } catch (err) {
         const errorMessage = (err as Error).message;
         // Don't alert for permission errors - they're expected when handles lack user gesture
@@ -1990,19 +2076,33 @@ function App() {
 
       try {
         const fileData: { path: string; content: string }[] = [];
+        const configFiles = new Map<string, string>();
+        let rootName = "";
 
         for (let i = 0; i < files.length; i++) {
           const file = files[i];
-          if (file.name.endsWith(".ts") || file.name.endsWith(".tsx")) {
-            const content = await file.text();
-            // Get the relative path from webkitRelativePath
-            const path = file.webkitRelativePath || file.name;
-            fileData.push({ path, content });
+          // webkitRelativePath includes the selected root folder; strip it so
+          // paths match the directory-picker flow.
+          const fullPath = file.webkitRelativePath || file.name;
+          if (!rootName && fullPath.includes("/")) {
+            rootName = fullPath.split("/")[0];
           }
+          const path = fullPath.includes("/")
+            ? fullPath.split("/").slice(1).join("/")
+            : fullPath;
+
+          if (isRootTsConfig(path)) {
+            configFiles.set(path, await file.text());
+            continue;
+          }
+          if (!isTypeScriptSource(file.name) || isIgnoredPath(path)) continue;
+
+          const content = await file.text();
+          fileData.push({ path, content });
         }
 
         console.log(`Loaded ${fileData.length} TypeScript files via fallback`);
-        await loadDirectoryData(null, fileData);
+        await loadDirectoryData(null, fileData, configFiles, rootName);
       } catch (err) {
         console.error("Error loading files:", err);
         alert("Error loading files: " + (err as Error).message);
@@ -2015,6 +2115,61 @@ function App() {
       }
     },
     [loadDirectoryData],
+  );
+
+  const handleExportGraphJson = useCallback(() => {
+    if (!parsedData || !customData) {
+      alert("No graph data to export");
+      return;
+    }
+
+    const document = createGraphDocument({
+      root: projectRoot,
+      parsed: parsedData,
+      nodes: customData.nodes,
+      edges: customData.edges,
+      unresolved: unresolvedImports,
+    });
+
+    const blob = new Blob([JSON.stringify(document, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = window.document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${projectRoot || "symbol-graph"}.json`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setShowDirectoryDropdown(false);
+  }, [parsedData, customData, projectRoot, unresolvedImports]);
+
+  const handleGraphJsonSelect = useCallback(
+    async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (!file) return;
+
+      try {
+        setIsLoading(true);
+        const document = parseGraphDocument(await file.text());
+        setParsedData(document.parsed ?? null);
+        setCustomData({ nodes: document.nodes, edges: document.edges });
+        setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
+        setProjectRoot(document.root);
+        // The graph no longer corresponds to the picked directory.
+        setDirectoryHandle(null);
+        setSelectedNodeId(null);
+        setShowDirectoryDropdown(false);
+        console.log(
+          `Loaded graph JSON ${file.name}: ${document.nodes.length} nodes, ${document.edges.length} edges`,
+        );
+      } catch (err) {
+        alert("Error loading graph JSON: " + (err as Error).message);
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [],
   );
 
   const handleToggleDropdown = useCallback(() => {
@@ -5229,7 +5384,64 @@ function App() {
                 </button>
               </Tooltip>
             </div>
-            {directoryHandle && (
+            {generatedNodes.length > 0 && (
+              <div className="px-2 pb-2 relative shrink-0">
+                <div className="flex items-center gap-2 rounded-lg bg-neutral-800 px-2 py-1.5">
+                  <Search size={14} className="shrink-0 text-neutral-500" />
+                  <input
+                    value={symbolSearch}
+                    onChange={(event) => setSymbolSearch(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && symbolSearchResults.length > 0) {
+                        handleSearchJump(symbolSearchResults[0]);
+                      } else if (event.key === "Escape") {
+                        setSymbolSearch("");
+                      }
+                    }}
+                    placeholder="Find symbol..."
+                    className="w-full bg-transparent text-sm text-neutral-200 placeholder:text-neutral-500 outline-none"
+                  />
+                  {symbolSearch && (
+                    <button
+                      onClick={() => setSymbolSearch("")}
+                      className="text-neutral-500 hover:text-neutral-200 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
+                </div>
+                {symbolSearch.trim() && (
+                  <div className="absolute left-2 right-2 top-full z-30 max-h-72 overflow-y-auto rounded-lg border border-neutral-700 bg-neutral-800 shadow-xl">
+                    {symbolSearchResults.length === 0 ? (
+                      <div className="px-3 py-2 text-xs text-neutral-500">
+                        No symbols match
+                      </div>
+                    ) : (
+                      symbolSearchResults.map((node: any) => {
+                        const filePath = node.data.folder
+                          ? `${node.data.folder}/${node.data.file}`
+                          : node.data.file;
+                        return (
+                          <button
+                            key={node.id}
+                            onClick={() => handleSearchJump(node)}
+                            className="flex w-full flex-col items-start px-3 py-1.5 text-left hover:bg-neutral-700 cursor-pointer"
+                          >
+                            <span className="text-sm text-neutral-100">
+                              {node.data.label}
+                            </span>
+                            <span className="w-full truncate text-xs text-neutral-500">
+                              {filePath}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+            {parsedData && (
               <div className="flex flex-col flex-1 min-h-0">
                 <div className="pr-4 flex justify-end gap-1 shrink-0">
                   <Tooltip content="Show All">
@@ -5268,6 +5480,30 @@ function App() {
                 <div className="p-2 pb-6 overflow-y-scroll flex-1 min-h-0">
                   <Tree nodes={treeData} config={treeConfig} />
                 </div>
+                {unresolvedImports.length > 0 && (
+                  <details className="shrink-0 border-t border-neutral-700 px-2 py-1 text-xs text-neutral-400">
+                    <summary className="cursor-pointer select-none hover:text-neutral-200">
+                      Unresolved imports ({unresolvedImports.length})
+                    </summary>
+                    <div className="mt-1 max-h-40 overflow-y-auto">
+                      {unresolvedImports.map((item, index) => (
+                        <div
+                          key={`${item.source}-${item.specifier}-${index}`}
+                          className="truncate py-0.5"
+                          title={`${item.source} → ${item.specifier}`}
+                        >
+                          <span className="text-neutral-300">
+                            {item.specifier}
+                          </span>
+                          <span className="text-neutral-500">
+                            {" "}
+                            in {item.source}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
                 <div className="h-[22px] border-t border-neutral-700 flex items-center px-2 text-xs text-neutral-500 shrink-0">
                   {/* Footer content */}
                 </div>
@@ -5302,6 +5538,12 @@ function App() {
           )}
         </div>
         <canvas ref={canvasRef} width="100%" height="100%" />
+        {isLoading && (
+          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-lg border border-neutral-700 bg-neutral-800/95 px-3 py-2 text-sm text-neutral-200 shadow-lg">
+            <RefreshCw size={14} className="animate-spin" />
+            Loading project…
+          </div>
+        )}
         {generatedNodes.length === 0 && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div className="text-center">
@@ -5335,7 +5577,7 @@ function App() {
               <input
                 ref={fileInputRef}
                 type="file"
-                {...({ webkitdirectory: true } as any)}
+                {...({ webkitdirectory: "" } as any)}
                 multiple
                 onChange={handleFallbackFileSelect}
                 className="hidden"
@@ -5346,6 +5588,28 @@ function App() {
               >
                 <FolderOpen size={14} />
                 <span>Open Folder</span>
+              </button>
+              <input
+                ref={graphJsonInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleGraphJsonSelect}
+                className="hidden"
+              />
+              <button
+                onClick={() => graphJsonInputRef.current?.click()}
+                className="w-full text-left px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-2"
+              >
+                <FileJson size={14} />
+                <span>Load Graph JSON</span>
+              </button>
+              <button
+                onClick={handleExportGraphJson}
+                disabled={!parsedData || !customData}
+                className="w-full text-left px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-700 rounded cursor-pointer flex items-center gap-2 disabled:opacity-50 disabled:cursor-default"
+              >
+                <Download size={14} />
+                <span>Export Graph JSON</span>
               </button>
             </div>
             {savedDirectories.length > 0 && (

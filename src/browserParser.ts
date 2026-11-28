@@ -12,6 +12,27 @@ export interface ImportData {
   containingFunction?: string;
   symbols?: string[];
   defaultImport?: boolean;
+  // Original module specifier as written (useful for diagnostics).
+  specifier?: string;
+}
+
+export interface UnresolvedImport {
+  source: string;
+  specifier: string;
+  target: string;
+}
+
+// tsconfig `compilerOptions.paths` / `baseUrl`, normalized to paths relative to
+// the selected project root. For example:
+//   { baseUrl: "", paths: { "@/*": ["./src/*"] } }
+export interface PathAliasConfig {
+  // Directory the mapping targets are resolved against ("" = project root).
+  baseUrl?: string;
+  paths: Record<string, string[]>;
+}
+
+export interface ParseOptions {
+  aliases?: PathAliasConfig;
 }
 
 export interface Symbol {
@@ -865,7 +886,10 @@ export function buildViewDataFromFiles(files: FileData[]): ViewData {
 }
 
 // New minimal parser - outputs raw files and import relationships
-export function parseFilesMinimal(files: FileData[]): ParsedData {
+export function parseFilesMinimal(
+  files: FileData[],
+  options: ParseOptions = {},
+): ParsedData {
   const modules: Module[] = [];
   const scripts: Script[] = [];
   const imports: ImportData[] = [];
@@ -913,72 +937,49 @@ export function parseFilesMinimal(files: FileData[]): ParsedData {
         symbols,
       });
     }
-    const dirPath = file.path.split("/").slice(0, -1).join("/");
 
     // Handle regular imports
     [...fileImports, ...wildcardImports].forEach((importPath) => {
-      if (importPath.startsWith(".")) {
-        // Resolve relative import
-        const parts = importPath.split("/");
-        const basePath = dirPath ? dirPath.split("/") : [];
-        parts.forEach((part) => {
-          if (part === "..") {
-            basePath.pop();
-          } else if (part !== ".") {
-            basePath.push(part);
-          }
-        });
-        const resolvedPath = basePath.join("/");
+      const targetPath = resolveModuleSpecifier(
+        file.path,
+        importPath,
+        options.aliases,
+      );
+      // Unresolved specifiers are external packages (react, node:fs, ...)
+      if (!targetPath) return;
 
-        const targetPath =
-          resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".tsx")
-            ? resolvedPath
-            : `${resolvedPath}.ts`;
+      const importedSymbols = importMap.get(importPath);
+      const isWildcard = wildcardImports.includes(importPath);
+      const isTypeOnly = !isWildcard && typeOnlyImports.includes(importPath);
+      const isDefault = defaultImports.includes(importPath);
 
-        const importedSymbols = importMap.get(importPath);
-        const isWildcard = wildcardImports.includes(importPath);
-        const isTypeOnly = !isWildcard && typeOnlyImports.includes(importPath);
-        const isDefault = defaultImports.includes(importPath);
-
-        imports.push({
-          source: file.path,
-          target: targetPath,
-          type: isWildcard ? "wildcard" : isTypeOnly ? "type" : "import",
-          symbols: isWildcard || !importedSymbols ? undefined : importedSymbols,
-          ...(isDefault ? { defaultImport: true } : {}),
-        });
-      }
+      imports.push({
+        source: file.path,
+        target: targetPath,
+        type: isWildcard ? "wildcard" : isTypeOnly ? "type" : "import",
+        symbols: isWildcard || !importedSymbols ? undefined : importedSymbols,
+        specifier: importPath,
+        ...(isDefault ? { defaultImport: true } : {}),
+      });
     });
 
     // Handle dynamic imports
     dynamicImports.forEach((dynamicImport) => {
-      if (
-        dynamicImport.isStringLiteral &&
-        dynamicImport.module.startsWith(".")
-      ) {
-        const parts = dynamicImport.module.split("/");
-        const basePath = dirPath ? dirPath.split("/") : [];
-        parts.forEach((part) => {
-          if (part === "..") {
-            basePath.pop();
-          } else if (part !== ".") {
-            basePath.push(part);
-          }
-        });
-        const resolvedPath = basePath.join("/");
+      if (!dynamicImport.isStringLiteral) return;
+      const targetPath = resolveModuleSpecifier(
+        file.path,
+        dynamicImport.module,
+        options.aliases,
+      );
+      if (!targetPath) return;
 
-        const targetPath =
-          resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".tsx")
-            ? resolvedPath
-            : `${resolvedPath}.ts`;
-
-        imports.push({
-          source: file.path,
-          target: targetPath,
-          type: "dynamic",
-          containingFunction: dynamicImport.containingFunction,
-        });
-      }
+      imports.push({
+        source: file.path,
+        target: targetPath,
+        type: "dynamic",
+        containingFunction: dynamicImport.containingFunction,
+        specifier: dynamicImport.module,
+      });
     });
 
     // Mark symbols with unknown (non-string-literal) dynamic imports
@@ -1004,27 +1005,19 @@ export function parseFilesMinimal(files: FileData[]): ParsedData {
     // Emit module-level import entries so the dependency appears in the graph.
     if (symbols.length === 0) {
       reExports.forEach((reExport) => {
-        if (!reExport.module.startsWith(".")) return; // external, skip
-        const parts = reExport.module.split("/");
-        const basePath = dirPath ? dirPath.split("/") : [];
-        parts.forEach((part) => {
-          if (part === "..") {
-            basePath.pop();
-          } else if (part !== ".") {
-            basePath.push(part);
-          }
-        });
-        const resolvedPath = basePath.join("/");
-        const targetPath =
-          resolvedPath.endsWith(".ts") || resolvedPath.endsWith(".tsx")
-            ? resolvedPath
-            : `${resolvedPath}.ts`;
+        const targetPath = resolveModuleSpecifier(
+          file.path,
+          reExport.module,
+          options.aliases,
+        );
+        if (!targetPath) return; // external, skip
 
         imports.push({
           source: file.path,
           target: targetPath,
           type: "re-export",
           symbols: reExport.symbols.length > 0 ? reExport.symbols : undefined,
+          specifier: reExport.module,
         });
       });
     }
@@ -1033,27 +1026,102 @@ export function parseFilesMinimal(files: FileData[]): ParsedData {
   return { modules, scripts, imports };
 }
 
-// Resolve a relative module specifier against the file that contains it
-function resolveRelativeModulePath(
-  baseFilePath: string,
-  specifier: string,
-): string | undefined {
-  if (!specifier.startsWith(".")) return undefined; // external, skip
-
-  const baseDir = baseFilePath.split("/").slice(0, -1);
-  const parts = specifier.split("/");
-  parts.forEach((part) => {
+// Collapse "." / ".." segments into a root-relative POSIX path.
+function normalizeModulePath(p: string): string {
+  const out: string[] = [];
+  for (const part of p.split("/")) {
+    if (!part || part === ".") continue;
     if (part === "..") {
-      baseDir.pop();
-    } else if (part !== ".") {
-      baseDir.push(part);
+      out.pop();
+    } else {
+      out.push(part);
     }
-  });
+  }
+  return out.join("/");
+}
 
-  const resolved = baseDir.join("/");
-  return resolved.endsWith(".ts") || resolved.endsWith(".tsx")
-    ? resolved
-    : `${resolved}.ts`;
+// Probe-friendly candidate path: real TS extensions are kept, JS specifiers
+// (common with NodeNext/bundler resolution) map to their TS counterparts,
+// everything else gets ".ts" (buildGraph later also tries .tsx and /index).
+function withTsExtension(p: string): string {
+  if (/\.(ts|tsx|mts|cts)$/.test(p)) return p;
+  if (p.endsWith(".jsx")) return `${p.slice(0, -4)}.tsx`;
+  if (p.endsWith(".js")) return `${p.slice(0, -3)}.ts`;
+  return `${p}.ts`;
+}
+
+// Apply a tsconfig `paths` mapping. Mirrors TypeScript precedence: exact
+// matches first, then the pattern with the longest prefix before "*".
+function matchPathAlias(
+  specifier: string,
+  aliases: PathAliasConfig,
+): string | undefined {
+  const baseUrl = aliases.baseUrl ?? "";
+  const joinBase = (target: string) =>
+    baseUrl ? `${baseUrl}/${target}` : target;
+
+  const exact = aliases.paths[specifier];
+  if (exact && exact.length > 0) return joinBase(exact[0]);
+
+  let best: { prefixLength: number; target: string } | undefined;
+  for (const [pattern, targets] of Object.entries(aliases.paths)) {
+    const star = pattern.indexOf("*");
+    if (star === -1) continue;
+
+    const prefix = pattern.slice(0, star);
+    const suffix = pattern.slice(star + 1);
+    if (specifier.length < prefix.length + suffix.length) continue;
+    if (!specifier.startsWith(prefix)) continue;
+    if (suffix && !specifier.endsWith(suffix)) continue;
+
+    const target = targets[0];
+    if (!target) continue;
+    if (best && prefix.length <= best.prefixLength) continue;
+
+    const wildcard = specifier.slice(
+      prefix.length,
+      specifier.length - suffix.length,
+    );
+    best = {
+      prefixLength: prefix.length,
+      target: target.includes("*") ? target.replace("*", wildcard) : target,
+    };
+  }
+
+  if (best) return joinBase(best.target);
+
+  // With a baseUrl but no matching pattern, bare specifiers resolve from it.
+  return baseUrl ? joinBase(specifier) : undefined;
+}
+
+// Non-code imports (CSS, JSON, assets, ?url/?raw) are not part of the symbol
+// graph and would otherwise be turned into bogus "x.css.ts" targets.
+const NON_CODE_EXTENSION =
+  /\.(css|scss|sass|less|json|svg|png|jpe?g|gif|webp|avif|ico|txt|md|html?|ya?ml|wasm|graphql|gql)$/i;
+
+function isNonCodeSpecifier(specifier: string): boolean {
+  const withoutQuery = specifier.split(/[?#]/, 1)[0];
+  return NON_CODE_EXTENSION.test(withoutQuery);
+}
+
+// Resolve a module specifier (relative or tsconfig alias) from the file that
+// contains it. Returns undefined for external packages, which are skipped.
+export function resolveModuleSpecifier(
+  fromFile: string,
+  specifier: string,
+  aliases?: PathAliasConfig,
+): string | undefined {
+  if (isNonCodeSpecifier(specifier)) return undefined;
+
+  if (specifier.startsWith(".")) {
+    const baseDir = fromFile.split("/").slice(0, -1);
+    const resolved = normalizeModulePath([...baseDir, specifier].join("/"));
+    return withTsExtension(resolved);
+  }
+
+  if (!aliases) return undefined;
+  const mapped = matchPathAlias(specifier, aliases);
+  return mapped ? withTsExtension(normalizeModulePath(mapped)) : undefined;
 }
 
 // Collect every exported symbol reachable from a module, following re-export
@@ -1072,6 +1140,7 @@ function collectResolvedExports(
   moduleToSymbols: Map<string, Symbol[]>,
   moduleToReExports: Map<string, { module: string; symbols: string[] }[]>,
   inProgress: Set<string>,
+  aliases?: PathAliasConfig,
 ): ResolvedExport[] {
   const foundPath = findExistingModule(modulePath, moduleToSymbols);
   if (!foundPath || inProgress.has(foundPath)) return [];
@@ -1084,7 +1153,11 @@ function collectResolvedExports(
 
   const reExports = moduleToReExports.get(foundPath) || [];
   reExports.forEach((reExport) => {
-    const targetPath = resolveRelativeModulePath(foundPath, reExport.module);
+    const targetPath = resolveModuleSpecifier(
+      foundPath,
+      reExport.module,
+      aliases,
+    );
     if (!targetPath) return;
 
     const resolved = collectResolvedExports(
@@ -1092,6 +1165,7 @@ function collectResolvedExports(
       moduleToSymbols,
       moduleToReExports,
       inProgress,
+      aliases,
     );
 
     resolved.forEach((r) => {
@@ -1108,18 +1182,22 @@ function collectResolvedExports(
   return result;
 }
 
+interface ModulePathLookup {
+  has(path: string): boolean;
+}
+
 // Find the actual module path for a (possibly guessed) target, trying .ts,
 // .tsx and index variants (e.g. "./app" -> app.ts / app.tsx / app/index.ts / app/index.tsx)
 function findExistingModule(
   targetPath: string,
-  moduleToSymbols: Map<string, Symbol[]>,
+  modulePaths: ModulePathLookup,
 ): string | undefined {
-  if (moduleToSymbols.has(targetPath)) return targetPath;
+  if (modulePaths.has(targetPath)) return targetPath;
   const tsx = targetPath.replace(/\.ts$/, ".tsx");
-  if (tsx !== targetPath && moduleToSymbols.has(tsx)) return tsx;
+  if (tsx !== targetPath && modulePaths.has(tsx)) return tsx;
   const base = targetPath.replace(/\.ts$/, "");
   for (const candidate of [`${base}/index.ts`, `${base}/index.tsx`]) {
-    if (moduleToSymbols.has(candidate)) return candidate;
+    if (modulePaths.has(candidate)) return candidate;
   }
   return undefined;
 }
@@ -1134,6 +1212,35 @@ function findTargetSymbols(
   return found ? moduleToSymbols.get(found) : undefined;
 }
 
+// Imports whose specifier resolved to a project-relative candidate (so not an
+// external package or an asset) but no matching source file exists. These are
+// otherwise silently dropped from the graph.
+export function findUnresolvedImports(data: ParsedData): UnresolvedImport[] {
+  const modulePaths = new Set(
+    [...data.modules, ...data.scripts].map((module) => module.path),
+  );
+
+  const seen = new Set<string>();
+  const unresolved: UnresolvedImport[] = [];
+
+  for (const imp of data.imports) {
+    if (findExistingModule(imp.target, modulePaths)) continue;
+
+    const specifier = imp.specifier ?? imp.target;
+    const key = `${imp.source}\0${specifier}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    unresolved.push({
+      source: imp.source,
+      specifier,
+      target: imp.target,
+    });
+  }
+
+  return unresolved;
+}
+
 function edgeLabel(edgeType: string, isDefault: boolean): string {
   if (edgeType === "wildcard") return "namespace import";
   if (isDefault) return "default import";
@@ -1144,7 +1251,10 @@ function edgeLabel(edgeType: string, isDefault: boolean): string {
 }
 
 // Build graph nodes and edges from minimal data format
-export function buildGraphFromMinimal(data: ParsedData): {
+export function buildGraphFromMinimal(
+  data: ParsedData,
+  options: ParseOptions = {},
+): {
   nodes: any[];
   edges: any[];
 } {
@@ -1198,6 +1308,7 @@ export function buildGraphFromMinimal(data: ParsedData): {
       moduleToSymbols,
       moduleToReExports,
       new Set(),
+      options.aliases,
     );
 
     // Function-level dynamic import: only connect the containing function

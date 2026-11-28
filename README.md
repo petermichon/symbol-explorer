@@ -30,13 +30,47 @@ npm install
 npm run dev
 ```
 
+Or run it through [devhost](https://github.com/petermichon/devhost) on a stable origin:
+
+```bash
+npm run dev:host
+# http://symbol-explorer.localhost:7357
+```
+
+`dev:host` binds `127.0.0.1:5230` with `--strictPort`; `~/git/devhost/proxy.json`
+routes `symbol-explorer.localhost` there.
+
 Then open the app and **select a project directory** (uses the browser File System Access API, so a Chromium-based browser is required). The graph is built from the TypeScript (`.ts`/`.tsx`) files in that directory.
+
+Pick the package root — the directory containing the `tsconfig.json` you want to use. Its `paths`/`baseUrl` aliases are read once when the project loads.
+
+## Graph JSON
+
+The viewer is a pure consumer of a versioned graph document (`schemaVersion: 1`).
+Extract one from the command line, without a browser:
+
+```bash
+npm run extract -- ../hardvoxel/web -o hardvoxel-web.json
+```
+
+The output contains the source model (for the sidebar), symbol nodes, and edges.
+The same ignore rules and `tsconfig` aliases as the app apply. In the UI,
+**Load Graph JSON** opens such a file and **Export Graph JSON** writes one.
+
+This is the contract future extractors (Go, Rust) and shells (Tauri) will share;
+see `TODO.md` for the planned work.
 
 ## Features
 
 - Loads a local project directory and parses it with the TypeScript compiler
+- Skips `node_modules`, dot directories, root build output, and `.d.ts` files so real projects open quickly
+- Parses in a Web Worker; the 3.4 MB TypeScript compiler loads only when a project is opened
+- Resolves `tsconfig.json` `paths` / `baseUrl` aliases (`@/*`, `$lib/*`, …)
+- Versioned graph JSON: extract from the CLI, export from the UI, reload without a directory
+- Unresolved imports panel for specifiers that point at no source file
 - Multiple graph views: force simulation, circles, boxes, polygon/poly-block layouts, oriented rectangles, and parametric curve modes
 - Module and symbol tree sidebar with expand/collapse and hide/show
+- Symbol search that reveals hidden nodes and centers the graph on a match
 - Re-export routing through barrel modules; empty modules shown as draggable blocks
 - Drag nodes, zoom, and pan; color-coded by folder/module
 - Type-only imports shown as dashed edges
