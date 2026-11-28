@@ -9,8 +9,8 @@
     "dev:host": "vite --port 5230 --strictPort --host 127.0.0.1",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "extract": "npx tsx scripts/extract.ts",
-    "test": "npx tsx tests/parser.test.ts"
+    "extract": "tsx scripts/extract.ts",
+    "test": "tsx tests/parser.test.ts"
   },
   "dependencies": {
     "d3": "^7.9.0",
@@ -29,6 +29,7 @@
     "autoprefixer": "^10.5.2",
     "postcss": "^8.5.16",
     "tailwindcss": "^4.3.1",
+    "tsx": "^4.23.15",
     "typescript": "^5.5.3",
     "vite": "^8.1.0"
   }

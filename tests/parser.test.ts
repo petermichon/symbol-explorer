@@ -19,6 +19,11 @@ import {
   parseGraphDocument,
   GRAPH_SCHEMA_VERSION,
 } from "../src/graphDocument.js";
+import {
+  groupCohesionForce,
+  crossFileEdgeForce,
+  twoLevelLayoutForce,
+} from "../src/layoutForces.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = join(__filename, "..");
@@ -802,6 +807,38 @@ assertEqual(
   "./missing",
   "diagnostics survive a graph document round-trip",
 );
+
+// --- Test: extracted layout forces ---
+const forceNodeA: any = { id: "a", x: 0, y: 0, vx: 0, vy: 0, data: { file: "a.ts", folder: "src" }, _debug: { crossFile: [0, 0] } };
+const forceNodeB: any = { id: "b", x: 100, y: 0, vx: 0, vy: 0, data: { file: "b.ts", folder: "src" }, _debug: { crossFile: [0, 0] } };
+
+const crossForce = crossFileEdgeForce([{ source: "a", target: "b" }], 0.5, false) as any;
+crossForce.initialize([forceNodeA, forceNodeB]);
+crossForce(1);
+assert(forceNodeA.vx > 0 && forceNodeB.vx < 0, "cross-file force pulls the two files together");
+assert(Math.abs(forceNodeA.vx + forceNodeB.vx) < 1e-9, "cross-file force is equal and opposite");
+
+const sameFileA: any = { id: "c", x: 0, y: 0, vx: 0, vy: 0, data: { file: "a.ts", folder: "src" }, _debug: { crossFile: [0, 0] } };
+const sameFileB: any = { id: "d", x: 100, y: 0, vx: 0, vy: 0, data: { file: "a.ts", folder: "src" }, _debug: { crossFile: [0, 0] } };
+const intraForce = crossFileEdgeForce([{ source: "c", target: "d" }], 0.5, false) as any;
+intraForce.initialize([sameFileA, sameFileB]);
+intraForce(1);
+assert(sameFileA.vx === 0 && sameFileB.vx === 0, "intra-file edges do not push files apart");
+
+const groupForce = groupCohesionForce(0.1, 0.1, 0.1, false) as any;
+groupForce.initialize([forceNodeA, forceNodeB]);
+groupForce(0.1);
+assert(!!forceNodeA._debug.edgePush, "group force initializes debug state");
+
+const twoLevel = twoLevelLayoutForce([{ source: "a", target: "b" }], {
+  groupStrength: 0.1,
+  crossFileStrength: 0.1,
+  collisionStrength: 0.1,
+  repelStrength: 0.1,
+}) as any;
+twoLevel.initialize([forceNodeA, forceNodeB]);
+twoLevel(0.1);
+assert(Number.isFinite(forceNodeA.x) && Number.isFinite(forceNodeA.y), "two-level force leaves finite positions");
 
 // --- Summary ---
 console.log(`\n${passed} passed, ${failed} failed`);
