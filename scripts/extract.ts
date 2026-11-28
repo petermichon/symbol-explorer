@@ -20,6 +20,7 @@ import {
   isRootTsConfig,
 } from "../src/projectFiles";
 import { createGraphDocument } from "../src/graphDocument";
+import { auditGraph } from "../src/graphAudit";
 
 interface SourceFile {
   path: string;
@@ -141,4 +142,23 @@ if (unresolved.length > 0) {
 console.log(
   `  aliases: ${aliases ? JSON.stringify(aliases) : "none"}`,
 );
+
+const issues = auditGraph(document);
+const errors = issues.filter((issue) => issue.severity === "error");
+const warnings = issues.length - errors.length;
+if (issues.length === 0) {
+  console.log("  integrity: ok");
+} else {
+  console.log(`  integrity: ${errors.length} errors, ${warnings} warnings`);
+  for (const issue of issues.slice(0, 20)) {
+    console.log(`    ${issue.severity}: ${issue.message}`);
+  }
+  if (issues.length > 20) {
+    console.log(`    ... ${issues.length - 20} more`);
+  }
+}
+
 console.log(`Wrote ${outPath} (schema v${document.schemaVersion})`);
+if (errors.length > 0) {
+  process.exitCode = 1;
+}

@@ -19,6 +19,7 @@ import {
   parseGraphDocument,
   GRAPH_SCHEMA_VERSION,
 } from "../src/graphDocument.js";
+import { auditGraph } from "../src/graphAudit.js";
 import {
   groupCohesionForce,
   crossFileEdgeForce,
@@ -839,6 +840,86 @@ const twoLevel = twoLevelLayoutForce([{ source: "a", target: "b" }], {
 twoLevel.initialize([forceNodeA, forceNodeB]);
 twoLevel(0.1);
 assert(Number.isFinite(forceNodeA.x) && Number.isFinite(forceNodeA.y), "two-level force leaves finite positions");
+
+// --- Test: graph integrity audit ---
+const cleanAudit = auditGraph(graphDocument);
+assertEqual(
+  cleanAudit.filter((issue) => issue.severity === "error").length,
+  0,
+  "fixture graph has no integrity errors",
+);
+
+const fixtureDocument = createGraphDocument({
+  root: "test-codebase",
+  parsed: data,
+  nodes: graph.nodes,
+  edges: graph.edges,
+});
+const fixtureIssues = auditGraph(fixtureDocument);
+const fixtureErrors = fixtureIssues.filter((issue) => issue.severity === "error");
+assertEqual(
+  fixtureErrors.length,
+  0,
+  `full fixture graph has no integrity errors (${fixtureErrors
+    .slice(0, 3)
+    .map((issue) => issue.message)
+    .join("; ")})`,
+);
+
+const brokenDocument: any = JSON.parse(JSON.stringify(graphDocument));
+brokenDocument.nodes.push({ ...brokenDocument.nodes[0] });
+brokenDocument.edges.push({ ...brokenDocument.edges[0] });
+brokenDocument.edges.push({
+  id: "bad-source",
+  source: "nope.ts.missing",
+  target: brokenDocument.nodes[0].id,
+  type: "import",
+});
+brokenDocument.edges.push({
+  id: "bad-target",
+  source: brokenDocument.nodes[0].id,
+  target: "nope.ts.missing",
+  type: "import",
+});
+brokenDocument.edges.push({
+  id: "self",
+  source: brokenDocument.nodes[0].id,
+  target: brokenDocument.nodes[0].id,
+  type: "weird",
+});
+
+const brokenIssues = auditGraph(brokenDocument);
+for (const code of [
+  "duplicate-node",
+  "duplicate-edge",
+  "missing-edge-source",
+  "missing-edge-target",
+  "self-loop",
+  "unknown-edge-type",
+]) {
+  assert(
+    brokenIssues.some((issue) => issue.code === code),
+    `audit reports ${code}`,
+  );
+}
+
+// --- Test: overloaded declarations produce unique node ids ---
+const overloadData = parseFilesMinimal([
+  {
+    path: "src/over.ts",
+    content:
+      `export function f(a: string): string;\n` +
+      `export function f(a: number): number;\n` +
+      `export function f(a: any) { return a; }`,
+  },
+]);
+const overloadGraph = buildGraphFromMinimal(overloadData);
+const overloadIds = overloadGraph.nodes.map((node: any) => node.id);
+assertEqual(
+  new Set(overloadIds).size,
+  overloadIds.length,
+  "overloaded function yields unique node ids",
+);
 
 // --- Summary ---
 console.log(`\n${passed} passed, ${failed} failed`);

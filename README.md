@@ -54,8 +54,10 @@ npm run extract -- ../hardvoxel/web -o hardvoxel-web.json
 ```
 
 The output contains the source model (for the sidebar), symbol nodes, and edges.
-The same ignore rules and `tsconfig` aliases as the app apply. In the UI,
-**Load Graph JSON** opens such a file and **Export Graph JSON** writes one.
+The same ignore rules and `tsconfig` aliases as the app apply. Extraction also
+runs structural checks (duplicate node IDs, dangling edge endpoints, duplicate
+edges) and exits non-zero if it finds errors. In the UI, **Load Graph JSON**
+opens such a file and **Export Graph JSON** writes one.
 
 This is the contract future extractors (Go, Rust) and shells (Tauri) will share;
 see `TODO.md` for the planned work.
