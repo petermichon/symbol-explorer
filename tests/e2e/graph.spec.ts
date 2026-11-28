@@ -95,6 +95,19 @@ test("scopes hidden state per project", async ({ page }) => {
   expect(hiddenB).toBe("[]");
 });
 
+test("same-file edge toggle persists", async ({ page }) => {
+  await page.goto("/");
+  await openMenuAndLoadJson(page, graphDocument("toggle-demo"));
+
+  const checkbox = page.locator('input[type="checkbox"]');
+  await expect(checkbox).toBeChecked();
+  await checkbox.uncheck({ force: true });
+  await expect(checkbox).not.toBeChecked();
+  expect(
+    await page.evaluate(() => localStorage.getItem("showIntraFileEdges")),
+  ).toBe("false");
+});
+
 test("rejects an unsupported graph schema", async ({ page }) => {
   await page.goto("/");
 

@@ -45,9 +45,16 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
 
 ## Viewer
 
-- [ ] **Large-graph rendering** — value 3 / effort 4
-  Edge budget, level-of-detail, culling. `unrom/server` is already ~700 nodes
-  and ~10k edges; the current canvas draws everything.
+- [ ] **Decide the fate of force views** — value 2 / effort 1
+  Poly Blocks is the default and settles quickly. Force views ("Blocks",
+  "Circles", ...) keep the main thread 75–95% busy for ~12–14 s at 694 nodes.
+  They are candidates for removal rather than optimization. No decision yet:
+  do not spend time optimizing them.
+
+- [ ] **Large-graph rendering (Poly Blocks)** — value 3 / effort 4
+  Only revisit if Poly Blocks itself degrades at larger node counts (>1k
+  nodes). Measured fine at 694 nodes / 9,940 edges; re-measure before changing
+  anything.
 ## Explicitly not doing
 
 - **Rust parser (`oxc`/`swc`) as a replacement for the TS parser.** The TS

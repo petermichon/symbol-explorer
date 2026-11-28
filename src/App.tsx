@@ -128,6 +128,10 @@ function App() {
     const saved = localStorage.getItem("edgeOpacity");
     return saved !== null ? JSON.parse(saved) : 0.5;
   });
+  const [showIntraFileEdges, setShowIntraFileEdges] = useState(() => {
+    const saved = localStorage.getItem("showIntraFileEdges");
+    return saved !== null ? JSON.parse(saved) : true;
+  });
   const [groupCohesionStrength, setGroupCohesionStrength] = useState(1);
   const [collisionStrength, setCollisionStrength] = useState(1);
   const [repelStrength, setRepelStrength] = useState(0);
@@ -467,6 +471,9 @@ function App() {
     const visibleEmptyFileKeys = new Set(emptyFileGroups.map((g) => g.key));
 
     const visibleEdges = generatedEdges.filter((edge: any) => {
+      // Same-file edges are a clique per file; they dominate large graphs.
+      if (!showIntraFileEdges && edge.type === "intra-file") return false;
+
       // Module-level source: the source file is a visible empty module
       if (edge.moduleSource) {
         const targetId =
@@ -482,7 +489,7 @@ function App() {
     });
 
     return { filteredNodes: visibleNodes, filteredEdges: visibleEdges };
-  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups]);
+  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, showIntraFileEdges]);
 
   const handleHoverPath = useCallback(
     (path: string | null, isFolder: boolean = false) => {
@@ -4180,6 +4187,13 @@ function App() {
   }, [edgeOpacity]);
 
   useEffect(() => {
+    localStorage.setItem(
+      "showIntraFileEdges",
+      JSON.stringify(showIntraFileEdges),
+    );
+  }, [showIntraFileEdges]);
+
+  useEffect(() => {
     localStorage.setItem("groupCohesionStrength", JSON.stringify(groupCohesionStrength));
   }, [groupCohesionStrength]);
 
@@ -4841,6 +4855,24 @@ function App() {
                 onClick={() => setViewMode("edges")}
               />
             </div>
+          </div>
+          <div>
+            <label className="flex items-center justify-between gap-3 text-sm text-neutral-400 cursor-pointer select-none">
+              <span>
+                Show same-file edges
+                <span className="block text-xs text-neutral-500">
+                  They dominate edge counts; hide them to declutter large graphs
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={showIntraFileEdges}
+                onChange={(event) =>
+                  setShowIntraFileEdges(event.target.checked)
+                }
+                className="h-4 w-4 shrink-0 accent-neutral-400 cursor-pointer"
+              />
+            </label>
           </div>
           <div>
             <label className="block text-sm text-neutral-500 mb-2 text-xs uppercase tracking-wide">
