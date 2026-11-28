@@ -25,6 +25,8 @@ tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
 ignore = "0.4"
+notify = "9"
+sha2 = "0.11"
 
 # Tauri 2.13 already links gtk 0.19; rfd's default gtk3 backend would pull a
 # second gtk-sys. Use the desktop portal on Linux.

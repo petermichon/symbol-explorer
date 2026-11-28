@@ -69,6 +69,8 @@ import {
   isTauri,
   pickNativeDirectory,
   loadNativeProject as loadTauriProject,
+  stopWatching,
+  listenProjectChanges,
 } from "./tauri";
 
 // Migrate the old single intra-edge toggle into category filters.
@@ -320,7 +322,11 @@ function App() {
   }, []);
 
   const applyGraphDocument = useCallback(
-    (document: GraphDocument, stateKey: string) => {
+    (
+      document: GraphDocument,
+      stateKey: string,
+      options: { applyState?: boolean; resetSelection?: boolean } = {},
+    ) => {
       setParsedData(
         document.parsed ??
           parsedDataFromNodes(document.nodes, document.edges),
@@ -329,9 +335,13 @@ function App() {
       setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
       setProjectRoot(document.root);
       setDirectoryHandle(null);
-      setSelectedNodeId(null);
-      setCurrentProjectId(stateKey);
-      applyProjectUiState(stateKey);
+      if (options.resetSelection !== false) {
+        setSelectedNodeId(null);
+      }
+      if (options.applyState !== false) {
+        setCurrentProjectId(stateKey);
+        applyProjectUiState(stateKey);
+      }
     },
     [applyProjectUiState],
   );
@@ -438,6 +448,8 @@ function App() {
   const [isLoading, setIsLoading] = useState(false);
   const [directoryHandle, setDirectoryHandle] = useState<any>(null);
   const [nativeProjectRoot, setNativeProjectRoot] = useState<string | null>(null);
+  const nativeProjectRootRef = useRef<string | null>(null);
+  const reloadingRef = useRef(false);
   const [savedDirectories, setSavedDirectories] = useState<any[]>([]);
   const [showDirectoryDropdown, setShowDirectoryDropdown] = useState(false);
   const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0 });
@@ -1142,6 +1154,7 @@ function App() {
       try {
         const project = await loadTauriProject(root);
         setNativeProjectRoot(root);
+        nativeProjectRootRef.current = root;
 
         if (project.kind === "go") {
           if (!project.graph) throw new Error("Go extractor returned no graph");
@@ -1174,6 +1187,63 @@ function App() {
     },
     [applyGraphDocument, applyProjectUiState, loadDirectoryData],
   );
+
+  const reloadNativeProject = useCallback(
+    async (root: string) => {
+      if (reloadingRef.current) return;
+      reloadingRef.current = true;
+      try {
+        const project = await loadTauriProject(root);
+
+        if (project.kind === "go") {
+          if (!project.graph) return;
+          applyGraphDocument(
+            parseGraphDocument(project.graph),
+            uiStateKeyForDirectory(`tauri:${root}`),
+            { applyState: false, resetSelection: false },
+          );
+          return;
+        }
+
+        const rootName =
+          root.split(/[\\/]/).filter(Boolean).pop() || root;
+        await loadDirectoryData(
+          null,
+          project.files,
+          new Map(project.configs.map((file) => [file.path, file.content])),
+          rootName,
+        );
+      } catch (err) {
+        console.error("Error refreshing native project:", err);
+      } finally {
+        reloadingRef.current = false;
+      }
+    },
+    [applyGraphDocument, loadDirectoryData],
+  );
+
+  useEffect(() => {
+    if (!runningInTauri) return;
+
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    void listenProjectChanges((root) => {
+      if (nativeProjectRootRef.current === root) {
+        void reloadNativeProject(root);
+      }
+    }).then((stop) => {
+      if (cancelled) stop();
+      else unlisten = stop;
+    }).catch((error) => {
+      console.error("Failed to listen for project changes:", error);
+    });
+
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [reloadNativeProject, runningInTauri]);
 
   const handleDirectoryPicker = useCallback(async () => {
     if (runningInTauri) {
@@ -1349,6 +1419,11 @@ function App() {
       try {
         setIsLoading(true);
         const document = parseGraphDocument(await file.text());
+        if (runningInTauri) {
+          void stopWatching();
+          nativeProjectRootRef.current = null;
+          setNativeProjectRoot(null);
+        }
         applyGraphDocument(
           document,
           uiStateKeyForGraphJson(document.root),
@@ -1363,7 +1438,7 @@ function App() {
         setIsLoading(false);
       }
     },
-    [applyGraphDocument],
+    [applyGraphDocument, runningInTauri],
   );
 
   const handleToggleDropdown = useCallback(() => {

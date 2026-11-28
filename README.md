@@ -99,6 +99,8 @@ API:
   compiler in the webview
 - a directory with a `go.mod` is sent to the bundled `go-extractor` sidecar,
   and the resulting graph JSON is loaded
+- the project is watched natively (500 ms debounce); edits reload the graph
+- Go graphs are cached on disk, keyed by a fingerprint of the Go inputs
 
 `npm run build:sidecar` compiles the Go extractor into `src-tauri/binaries/`;
 `tauri dev`/`tauri build` run it automatically. Prerequisites are Rust, Go, and
@@ -120,6 +122,7 @@ CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 
 - Loads a local project directory and parses it with the TypeScript compiler
 - Native Tauri shell: native Open Project, Go extractor sidecar, no Chromium dependency
+- Desktop file watching and a Go graph cache
 - Skips `node_modules`, dot directories, root build output, and `.d.ts` files so real projects open quickly
 - Parses in a Web Worker; the 3.4 MB TypeScript compiler loads only when a project is opened
 - Resolves `tsconfig.json` `paths` / `baseUrl` aliases (`@/*`, `$lib/*`, …)

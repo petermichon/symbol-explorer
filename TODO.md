@@ -15,14 +15,6 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   same-file/package off the 5,939 import edges remain dense. Options: aggregate
   imports at package level, or connect only exported source symbols.
 
-- [ ] **File watching** — value 4 / effort 3
-  Auto-refresh on change. Native FS events in the Tauri shell; the browser
-  cannot watch a picked directory.
-
-- [ ] **Graph cache** — value 3 / effort 2
-  Persist parsed graphs (IndexedDB in the browser, disk in Tauri) so reopening
-  a project does not re-parse everything.
-
 - [ ] **Tauri: packaging** — value 3 / effort 2
   Produce installers for Linux/macOS/Windows, including per-platform Go
   sidecars. CI type-checks the crate; signing/updates can wait.

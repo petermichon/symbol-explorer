@@ -29,3 +29,15 @@ export async function loadNativeProject(root: string): Promise<NativeProject> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<NativeProject>("load_project", { root });
 }
+
+export async function stopWatching(): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("stop_watching");
+}
+
+export async function listenProjectChanges(
+  handler: (root: string) => void,
+): Promise<() => void> {
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen<string>("project-changed", (event) => handler(event.payload));
+}
