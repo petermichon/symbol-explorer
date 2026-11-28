@@ -17,6 +17,7 @@ import {
 import {
   createGraphDocument,
   parseGraphDocument,
+  parsedDataFromNodes,
   GRAPH_SCHEMA_VERSION,
 } from "../src/graphDocument.js";
 import { auditGraph } from "../src/graphAudit.js";
@@ -919,6 +920,59 @@ assertEqual(
   new Set(overloadIds).size,
   overloadIds.length,
   "overloaded function yields unique node ids",
+);
+
+// --- Test: sidebar model synthesized from nodes (no `parsed`) ---
+const synthesized = parsedDataFromNodes(
+  [
+    {
+      id: "src/a.ts.alpha",
+      data: {
+        label: "alpha",
+        file: "a.ts",
+        folder: "src",
+        symbolType: "function",
+        isExport: true,
+      },
+    },
+    {
+      id: "src/a.ts.beta",
+      data: {
+        label: "beta",
+        file: "a.ts",
+        folder: "src",
+        symbolType: "class",
+        isExport: false,
+      },
+    },
+    {
+      id: "src/b.ts.gamma",
+      data: { label: "gamma", file: "b.ts", folder: "src" },
+    },
+  ],
+  [
+    {
+      id: "e-empty",
+      source: "src/empty.ts",
+      target: "src/a.ts.alpha",
+      type: "re-export",
+      moduleSource: true,
+    },
+  ],
+);
+assertEqual(synthesized.modules.length, 3, "synthesized model groups by file and keeps empty modules");
+const synthesizedA = synthesized.modules.find((m) => m.path === "src/a.ts");
+assertEqual(synthesizedA?.symbols.length, 2, "synthesized file keeps both symbols");
+assertEqual(synthesizedA?.symbols[0]?.isExport, true, "synthesized symbol keeps export flag");
+assertEqual(
+  synthesized.modules.find((m) => m.path === "src/empty.ts")?.symbols.length,
+  0,
+  "module-level edge source becomes an empty module",
+);
+assertEqual(
+  synthesized.modules.find((m) => m.path === "src/b.ts")?.symbols[0]?.type,
+  "variable",
+  "missing symbolType defaults to variable",
 );
 
 // --- Summary ---

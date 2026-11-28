@@ -108,6 +108,19 @@ test("same-file edge toggle persists", async ({ page }) => {
   ).toBe("false");
 });
 
+test("renders the sidebar for a document without parsed", async ({ page }) => {
+  await page.goto("/");
+  const doc = graphDocument("no-parsed");
+  delete (doc as { parsed?: unknown }).parsed;
+  await openMenuAndLoadJson(page, doc);
+
+  await expect(page.getByPlaceholder("Find symbol...")).toBeVisible();
+  await page.getByText("src", { exact: true }).first().click();
+  await expect(page.getByText("app.ts", { exact: true })).toBeVisible();
+  await page.getByText("app.ts", { exact: true }).click();
+  await expect(page.getByText("run", { exact: true })).toBeVisible();
+});
+
 test("rejects an unsupported graph schema", async ({ page }) => {
   await page.goto("/");
 

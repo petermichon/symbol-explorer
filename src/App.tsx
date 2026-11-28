@@ -39,7 +39,7 @@ import {
 import "./index.css";
 import type { ParsedData, UnresolvedImport } from "./browserParser";
 import { parseProjectInWorker } from "./parserClient";
-import { createGraphDocument, parseGraphDocument } from "./graphDocument";
+import { createGraphDocument, parseGraphDocument, parsedDataFromNodes } from "./graphDocument";
 import {
   shouldSkipDirectory,
   isIgnoredPath,
@@ -1247,7 +1247,10 @@ function App() {
       try {
         setIsLoading(true);
         const document = parseGraphDocument(await file.text());
-        setParsedData(document.parsed ?? null);
+        setParsedData(
+          document.parsed ??
+            parsedDataFromNodes(document.nodes, document.edges),
+        );
         setCustomData({ nodes: document.nodes, edges: document.edges });
         setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
         setProjectRoot(document.root);

@@ -1290,6 +1290,8 @@ export function buildGraphFromMinimal(
           file: fileName,
           folder,
           symbolType: symbol.type,
+          isExport: symbol.isExport,
+          isDefaultExport: symbol.isDefaultExport === true,
           hasUnknownDynamicImport: symbol.hasUnknownDynamicImport || false,
         },
       });

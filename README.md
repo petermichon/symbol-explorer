@@ -60,7 +60,8 @@ edges) and exits non-zero if it finds errors. In the UI, **Load Graph JSON**
 opens such a file and **Export Graph JSON** writes one.
 
 This is the contract future extractors (Go, Rust) and shells (Tauri) will share;
-see `TODO.md` for the planned work.
+see [`docs/graph-schema.md`](docs/graph-schema.md) for the field-by-field spec
+and `TODO.md` for the planned work.
 
 ## Development
 

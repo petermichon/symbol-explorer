@@ -1,4 +1,8 @@
-import type { ParsedData, UnresolvedImport } from "./browserParser";
+import type {
+  ParsedData,
+  Symbol,
+  UnresolvedImport,
+} from "./browserParser";
 
 // Stable, versioned interchange format between extractors and the viewer.
 // An extractor (TypeScript today, Go/Rust later) writes this; the viewer only
@@ -34,6 +38,8 @@ export interface GraphNode {
     file: string;
     folder: string;
     symbolType?: string;
+    isExport?: boolean;
+    isDefaultExport?: boolean;
     hasUnknownDynamicImport?: boolean;
     [key: string]: unknown;
   };
@@ -139,4 +145,58 @@ export function parseGraphDocument(text: string): GraphDocument {
     edges: doc.edges,
     ...(diagnostics ? { diagnostics } : {}),
   };
+}
+
+// Build the sidebar's source model from nodes alone, for extractors that do
+// not emit a language-specific `parsed` model. Files without symbols are
+// recovered from module-level edge sources.
+export function parsedDataFromNodes(
+  nodes: GraphNode[],
+  edges: GraphEdge[] = [],
+): ParsedData {
+  const files = new Map<string, Symbol[]>();
+
+  const ensureFile = (path: string): Symbol[] => {
+    let symbols = files.get(path);
+    if (!symbols) {
+      symbols = [];
+      files.set(path, symbols);
+    }
+    return symbols;
+  };
+
+  for (const node of nodes) {
+    const file = node.data?.file;
+    if (!file) continue;
+
+    const folder = node.data.folder || "";
+    const path = folder ? `${folder}/${file}` : file;
+    const symbolType = (node.data.symbolType ?? "variable") as Symbol["type"];
+
+    ensureFile(path).push({
+      id: node.id,
+      name: node.data.label,
+      type: symbolType,
+      isExport: node.data.isExport === true,
+      isDefaultExport: node.data.isDefaultExport === true,
+      hasUnknownDynamicImport: node.data.hasUnknownDynamicImport === true,
+    });
+  }
+
+  // Module-level edges use the file path as their source; that is the only
+  // way to know about symbol-less files without a parsed model.
+  for (const edge of edges) {
+    if (edge.moduleSource === true && typeof edge.source === "string") {
+      ensureFile(edge.source);
+    }
+  }
+
+  const modules = [...files.entries()].map(([path, symbols]) => ({
+    id: path,
+    name: path.split("/").pop() ?? path,
+    path,
+    symbols,
+  }));
+
+  return { modules, scripts: [], imports: [] };
 }
