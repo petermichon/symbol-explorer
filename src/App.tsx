@@ -47,6 +47,12 @@ import {
   isRootTsConfig,
 } from "./projectFiles";
 import {
+  loadProjectUiState,
+  saveProjectUiState,
+  uiStateKeyForDirectory,
+  uiStateKeyForGraphJson,
+} from "./uiState";
+import {
   Tree,
   Tooltip,
   ModuleListItem,
@@ -83,18 +89,16 @@ function App() {
     return saved !== null ? JSON.parse(saved) : false;
   });
   const rightSidebarOpenRef = useRef(false);
-  const [expandedModules, setExpandedModules] = useState<Set<string>>(() => {
-    const saved = localStorage.getItem("expandedModules");
-    return saved !== null ? new Set(JSON.parse(saved)) : new Set();
-  });
-  const [hiddenPaths, setHiddenPaths] = useState<Set<string>>(() => {
-    const saved = localStorage.getItem("hiddenPaths");
-    return saved !== null ? new Set(JSON.parse(saved)) : new Set();
-  });
-  const [hiddenSymbols, setHiddenSymbols] = useState<Set<string>>(() => {
-    const saved = localStorage.getItem("hiddenSymbols");
-    return saved !== null ? new Set(JSON.parse(saved)) : new Set();
-  });
+  const [uiStateKey, setUiStateKey] = useState("default");
+  const [expandedModules, setExpandedModules] = useState<Set<string>>(
+    () => loadProjectUiState("default").expandedModules,
+  );
+  const [hiddenPaths, setHiddenPaths] = useState<Set<string>>(
+    () => loadProjectUiState("default").hiddenPaths,
+  );
+  const [hiddenSymbols, setHiddenSymbols] = useState<Set<string>>(
+    () => loadProjectUiState("default").hiddenSymbols,
+  );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [symbolSearch, setSymbolSearch] = useState("");
   const [hoveredEdges, setHoveredEdges] = useState<any[]>([]);
@@ -266,6 +270,14 @@ function App() {
     console.log("[uuid] setCurrentProjectId", id);
     localStorage.setItem("polyBlocksCurrentProjectId", id);
   }
+
+  const applyProjectUiState = useCallback((key: string) => {
+    const state = loadProjectUiState(key);
+    setUiStateKey(key);
+    setHiddenPaths(state.hiddenPaths);
+    setHiddenSymbols(state.hiddenSymbols);
+    setExpandedModules(state.expandedModules);
+  }, []);
 
 
 
@@ -747,7 +759,6 @@ function App() {
       } else {
         next.add(moduleId);
       }
-      localStorage.setItem("expandedModules", JSON.stringify(Array.from(next)));
       return next;
     });
   }, []);
@@ -769,15 +780,10 @@ function App() {
     });
 
     setExpandedModules(allExpandableIds);
-    localStorage.setItem(
-      "expandedModules",
-      JSON.stringify(Array.from(allExpandableIds)),
-    );
   }, [parsedData]);
 
   const collapseAllModules = useCallback(() => {
     setExpandedModules(new Set());
-    localStorage.setItem("expandedModules", JSON.stringify([]));
   }, []);
 
   const showAll = useCallback(() => {
@@ -1078,15 +1084,42 @@ function App() {
         mode: "read",
       });
       setDirectoryHandle(dirHandle);
-      await loadDirectoryData(dirHandle);
+
+      // Reuse the saved id when this directory was opened before, so
+      // per-project UI state (hidden/expanded) survives re-picking it.
+      let id = crypto.randomUUID();
+      try {
+        const db = await openDirectoryDB();
+        const existing = await new Promise<any[]>((resolve, reject) => {
+          const request = db
+            .transaction("directories", "readonly")
+            .objectStore("directories")
+            .getAll();
+          request.onsuccess = () => resolve(request.result);
+          request.onerror = () => reject(request.error);
+        });
+        for (const entry of existing) {
+          try {
+            if (await dirHandle.isSameEntry(entry.handle)) {
+              id = entry.id;
+              break;
+            }
+          } catch {
+            // Stale handle; ignore.
+          }
+        }
+      } catch (err) {
+        console.warn("Failed to inspect saved directories:", err);
+      }
+
+      setCurrentProjectId(id);
+      applyProjectUiState(uiStateKeyForDirectory(id));
 
       // Save to IndexedDB
       try {
         const db = await openDirectoryDB();
         const tx = db.transaction("directories", "readwrite");
         const store = tx.objectStore("directories");
-        const id = crypto.randomUUID();
-        setCurrentProjectId(id);
         await store.put({
           id,
           handle: dirHandle,
@@ -1106,6 +1139,8 @@ function App() {
       } catch (err) {
         console.warn("Failed to save directory handle:", err);
       }
+
+      await loadDirectoryData(dirHandle);
     } catch (err) {
       console.error("Directory picker error:", err);
       if ((err as Error).name !== "AbortError") {
@@ -1114,7 +1149,7 @@ function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [loadDirectoryData]);
+  }, [applyProjectUiState, loadDirectoryData]);
 
   const handleFallbackFileSelect = useCallback(
     async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -1152,6 +1187,9 @@ function App() {
         }
 
         console.log(`Loaded ${fileData.length} TypeScript files via fallback`);
+        const id = `fallback:${rootName || "untitled"}`;
+        setCurrentProjectId(id);
+        applyProjectUiState(uiStateKeyForDirectory(id));
         await loadDirectoryData(null, fileData, configFiles, rootName);
       } catch (err) {
         console.error("Error loading files:", err);
@@ -1164,7 +1202,7 @@ function App() {
         }
       }
     },
-    [loadDirectoryData],
+    [applyProjectUiState, loadDirectoryData],
   );
 
   const handleExportGraphJson = useCallback(() => {
@@ -1206,6 +1244,9 @@ function App() {
         setCustomData({ nodes: document.nodes, edges: document.edges });
         setUnresolvedImports(document.diagnostics?.unresolvedImports ?? []);
         setProjectRoot(document.root);
+        const stateKey = uiStateKeyForGraphJson(document.root);
+        setCurrentProjectId(stateKey);
+        applyProjectUiState(stateKey);
         // The graph no longer corresponds to the picked directory.
         setDirectoryHandle(null);
         setSelectedNodeId(null);
@@ -1219,7 +1260,7 @@ function App() {
         setIsLoading(false);
       }
     },
-    [],
+    [applyProjectUiState],
   );
 
   const handleToggleDropdown = useCallback(() => {
@@ -1273,6 +1314,7 @@ function App() {
           const mostRecent = sortedDirectories[0];
           setDirectoryHandle(mostRecent.handle);
           setCurrentProjectId(mostRecent.id);
+          applyProjectUiState(uiStateKeyForDirectory(mostRecent.id));
           try {
             const permission = await mostRecent.handle.queryPermission({
               mode: "read",
@@ -1290,7 +1332,7 @@ function App() {
     };
 
     loadSavedDirectories();
-  }, [loadDirectoryData]);
+  }, [applyProjectUiState, loadDirectoryData]);
 
   const handleLoadSavedDirectory = useCallback(
     async (id: string) => {
@@ -1301,6 +1343,7 @@ function App() {
         setIsLoading(true);
         setDirectoryHandle(dir.handle);
         setCurrentProjectId(dir.id);
+        applyProjectUiState(uiStateKeyForDirectory(dir.id));
         await loadDirectoryData(dir.handle);
 
         // Update timestamp to move to top
@@ -1332,7 +1375,7 @@ function App() {
         setIsLoading(false);
       }
     },
-    [savedDirectories, loadDirectoryData],
+    [savedDirectories, applyProjectUiState, loadDirectoryData],
   );
 
   const handleRemoveDirectory = useCallback(async (id: string) => {
@@ -4106,13 +4149,18 @@ function App() {
     }
   }, [rightSidebarOpen]);
 
-  // Persist hiddenPaths to localStorage
+  // Persist per-project UI state
   useEffect(() => {
-    localStorage.setItem(
-      "hiddenPaths",
-      JSON.stringify(Array.from(hiddenPaths)),
-    );
-  }, [hiddenPaths]);
+    saveProjectUiState("hiddenPaths", uiStateKey, hiddenPaths);
+  }, [hiddenPaths, uiStateKey]);
+
+  useEffect(() => {
+    saveProjectUiState("hiddenSymbols", uiStateKey, hiddenSymbols);
+  }, [hiddenSymbols, uiStateKey]);
+
+  useEffect(() => {
+    saveProjectUiState("expandedModules", uiStateKey, expandedModules);
+  }, [expandedModules, uiStateKey]);
 
   // Persist D3 parameters to localStorage
   useEffect(() => {

@@ -60,6 +60,16 @@ The same ignore rules and `tsconfig` aliases as the app apply. In the UI,
 This is the contract future extractors (Go, Rust) and shells (Tauri) will share;
 see `TODO.md` for the planned work.
 
+## Development
+
+```bash
+npm test          # parser, graph-document and layout tests
+npm run build     # required before the UI tests
+npm run test:e2e  # Playwright smoke tests against the production build
+```
+
+CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
+
 ## Features
 
 - Loads a local project directory and parses it with the TypeScript compiler

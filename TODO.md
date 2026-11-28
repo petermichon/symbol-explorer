@@ -48,11 +48,6 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
 - [ ] **Large-graph rendering** — value 3 / effort 4
   Edge budget, level-of-detail, culling. `unrom/server` is already ~700 nodes
   and ~10k edges; the current canvas draws everything.
-
-- [ ] **Scope hidden/expanded state per project** — value 2 / effort 1
-  `hiddenPaths`, `hiddenSymbols` and `expandedModules` live in global
-  localStorage keys, so switching projects can hide same-named paths. Key them
-  by project id. (Found while smoke-testing the layout refactor.)
 ## Explicitly not doing
 
 - **Rust parser (`oxc`/`swc`) as a replacement for the TS parser.** The TS
