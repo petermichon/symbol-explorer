@@ -11,10 +11,9 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
 
 - [ ] **Go graph density** — value 3 / effort 3
   `hardvoxel` produces 334 nodes / 18,613 edges (7,612 intra-package, 5,062
-  intra-file, 5,939 import). The intra-group toggle cuts the counts, but the
-  bundled file-level rendering still looks dense. Options: aggregate imports at
-  package level, connect only exported source symbols, or add an edge-type
-  filter.
+  intra-file, 5,939 import). Edge-category filters now exist, but even with
+  same-file/package off the 5,939 import edges remain dense. Options: aggregate
+  imports at package level, or connect only exported source symbols.
 
 - [ ] **Tauri shell** — value 2 / effort 5
   Native directory access, file watching, caching, offline distribution. Keep

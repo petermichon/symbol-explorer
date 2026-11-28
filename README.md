@@ -105,7 +105,7 @@ CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 - Unresolved imports panel for specifiers that point at no source file
 - Multiple graph views: force simulation, circles, boxes, polygon/poly-block layouts, oriented rectangles, and parametric curve modes
 - Module and symbol tree sidebar with expand/collapse and hide/show
-- Optional same-file/package edge hiding to declutter large graphs
+- Edge-category filters (imports, type-only, re-exports, dynamic, same-file, same-package)
 - Symbol search that reveals hidden nodes and centers the graph on a match
 - Re-export routing through barrel modules; empty modules shown as draggable blocks
 - Drag nodes, zoom, and pan; color-coded by folder/module

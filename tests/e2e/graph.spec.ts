@@ -95,17 +95,19 @@ test("scopes hidden state per project", async ({ page }) => {
   expect(hiddenB).toBe("[]");
 });
 
-test("intra-group edge toggle persists", async ({ page }) => {
+test("edge category filters persist", async ({ page }) => {
   await page.goto("/");
   await openMenuAndLoadJson(page, graphDocument("toggle-demo"));
 
-  const checkbox = page.locator('input[type="checkbox"]');
-  await expect(checkbox).toBeChecked();
-  await checkbox.uncheck({ force: true });
-  await expect(checkbox).not.toBeChecked();
-  expect(
-    await page.evaluate(() => localStorage.getItem("showIntraEdges")),
-  ).toBe("false");
+  const samePackage = page.getByLabel("Same-package");
+  await expect(samePackage).toBeChecked();
+  await samePackage.uncheck({ force: true });
+  await expect(samePackage).not.toBeChecked();
+
+  const saved = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem("edgeFilters") || "{}"),
+  );
+  expect(saved["intra-package"]).toBe(false);
 });
 
 test("renders the sidebar for a document without parsed", async ({ page }) => {

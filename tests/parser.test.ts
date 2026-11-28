@@ -22,6 +22,12 @@ import {
 } from "../src/graphDocument.js";
 import { auditGraph } from "../src/graphAudit.js";
 import {
+  DEFAULT_EDGE_FILTERS,
+  edgeCategory,
+  filterEdgesByCategory,
+  parseEdgeFilters,
+} from "../src/edgeFilters.js";
+import {
   groupCohesionForce,
   crossFileEdgeForce,
   twoLevelLayoutForce,
@@ -992,6 +998,38 @@ assertEqual(
   "variable",
   "missing symbolType defaults to variable",
 );
+
+// --- Test: edge category filters ---
+assertEqual(edgeCategory("import"), "imports", "import maps to imports");
+assertEqual(edgeCategory("wildcard"), "imports", "wildcard maps to imports");
+assertEqual(edgeCategory("intra-package"), "intra-package", "intra-package maps to itself");
+assertEqual(edgeCategory("future-type"), undefined, "unknown edge types have no category");
+
+const allCategories = [
+  { type: "import" },
+  { type: "wildcard" },
+  { type: "type" },
+  { type: "re-export" },
+  { type: "dynamic" },
+  { type: "intra-file" },
+  { type: "intra-package" },
+  { type: "future-type" },
+];
+const noIntraFilters = {
+  ...DEFAULT_EDGE_FILTERS,
+  "intra-file": false,
+  "intra-package": false,
+};
+const filteredCategories = filterEdgesByCategory(allCategories, noIntraFilters);
+assertEqual(filteredCategories.length, 6, "disabled categories are removed");
+assert(
+  filteredCategories.some((edge) => edge.type === "future-type"),
+  "unknown edge types are kept",
+);
+
+assertEqual(parseEdgeFilters(null).imports, true, "missing filters default to enabled");
+assertEqual(parseEdgeFilters('{"imports":false}').imports, false, "stored filters are applied");
+assertEqual(parseEdgeFilters("not json").imports, true, "invalid stored filters fall back");
 
 // --- Summary ---
 console.log(`\n${passed} passed, ${failed} failed`);

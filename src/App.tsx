@@ -53,6 +53,32 @@ import {
   uiStateKeyForGraphJson,
 } from "./uiState";
 import {
+  DEFAULT_EDGE_FILTERS,
+  EDGE_CATEGORIES,
+  EDGE_CATEGORY_LABELS,
+  filterEdgesByCategory,
+  parseEdgeFilters,
+  type EdgeFilters,
+} from "./edgeFilters";
+
+// Migrate the old single intra-edge toggle into category filters.
+function loadInitialEdgeFilters(): EdgeFilters {
+  const saved = localStorage.getItem("edgeFilters");
+  if (saved !== null) return parseEdgeFilters(saved);
+
+  const legacy =
+    localStorage.getItem("showIntraEdges") ??
+    localStorage.getItem("showIntraFileEdges");
+  if (legacy === "false") {
+    return {
+      ...DEFAULT_EDGE_FILTERS,
+      "intra-file": false,
+      "intra-package": false,
+    };
+  }
+  return { ...DEFAULT_EDGE_FILTERS };
+}
+import {
   Tree,
   Tooltip,
   ModuleListItem,
@@ -128,13 +154,9 @@ function App() {
     const saved = localStorage.getItem("edgeOpacity");
     return saved !== null ? JSON.parse(saved) : 0.5;
   });
-  const [showIntraEdges, setShowIntraEdges] = useState(() => {
-    // `showIntraFileEdges` was the original key before Go package edges.
-    const saved =
-      localStorage.getItem("showIntraEdges") ??
-      localStorage.getItem("showIntraFileEdges");
-    return saved !== null ? JSON.parse(saved) : true;
-  });
+  const [edgeFilters, setEdgeFilters] = useState<EdgeFilters>(
+    loadInitialEdgeFilters,
+  );
   const [groupCohesionStrength, setGroupCohesionStrength] = useState(1);
   const [collisionStrength, setCollisionStrength] = useState(1);
   const [repelStrength, setRepelStrength] = useState(0);
@@ -473,15 +495,8 @@ function App() {
     const visibleNodeIds = new Set(visibleNodes.map((n: any) => n.id));
     const visibleEmptyFileKeys = new Set(emptyFileGroups.map((g) => g.key));
 
-    const visibleEdges = generatedEdges.filter((edge: any) => {
-      // Same-file / same-package edges are cliques; they dominate large graphs.
-      if (
-        !showIntraEdges &&
-        (edge.type === "intra-file" || edge.type === "intra-package")
-      ) {
-        return false;
-      }
-
+    const categoryEdges = filterEdgesByCategory(generatedEdges, edgeFilters);
+    const visibleEdges = categoryEdges.filter((edge: any) => {
       // Module-level source: the source file is a visible empty module
       if (edge.moduleSource) {
         const targetId =
@@ -497,7 +512,7 @@ function App() {
     });
 
     return { filteredNodes: visibleNodes, filteredEdges: visibleEdges };
-  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, showIntraEdges]);
+  }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, edgeFilters]);
 
   const handleHoverPath = useCallback(
     (path: string | null, isFolder: boolean = false) => {
@@ -4198,8 +4213,8 @@ function App() {
   }, [edgeOpacity]);
 
   useEffect(() => {
-    localStorage.setItem("showIntraEdges", JSON.stringify(showIntraEdges));
-  }, [showIntraEdges]);
+    localStorage.setItem("edgeFilters", JSON.stringify(edgeFilters));
+  }, [edgeFilters]);
 
   useEffect(() => {
     localStorage.setItem("groupCohesionStrength", JSON.stringify(groupCohesionStrength));
@@ -4865,21 +4880,30 @@ function App() {
             </div>
           </div>
           <div>
-            <label className="flex items-center justify-between gap-3 text-sm text-neutral-400 cursor-pointer select-none">
-              <span>
-                Show same-file/package edges
-                <span className="block text-xs text-neutral-500">
-                  Per-file and per-package cliques dominate edge counts; hide
-                  them to declutter
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={showIntraEdges}
-                onChange={(event) => setShowIntraEdges(event.target.checked)}
-                className="h-4 w-4 shrink-0 accent-neutral-400 cursor-pointer"
-              />
-            </label>
+            <label className="block text-sm text-neutral-400 mb-2">Edges</label>
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+              {EDGE_CATEGORIES.map((category) => (
+                <label
+                  key={category}
+                  className="flex items-center gap-2 text-sm text-neutral-300 cursor-pointer select-none"
+                >
+                  <input
+                    type="checkbox"
+                    checked={edgeFilters[category]}
+                    onChange={(event) =>
+                      setEdgeFilters((prev) => ({
+                        ...prev,
+                        [category]: event.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 shrink-0 accent-neutral-400 cursor-pointer"
+                  />
+                  <span className="truncate">
+                    {EDGE_CATEGORY_LABELS[category]}
+                  </span>
+                </label>
+              ))}
+            </div>
           </div>
           <div>
             <label className="block text-sm text-neutral-500 mb-2 text-xs uppercase tracking-wide">
