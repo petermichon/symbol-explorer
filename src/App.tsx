@@ -117,6 +117,7 @@ function App() {
   const mouseOverCanvasRef = useRef(false);
   const selectedNodeRef = useRef<string | null>(null);
   const transformRef = useRef({ x: 0, y: 0, k: 1 });
+  const renderTransformRef = useRef({ x: 0, y: 0, k: 1 });
   const dprRef = useRef(window.devicePixelRatio || 1);
   const fileLevelEdgesRef = useRef<{ key: string; sx: number; sy: number; tx: number; ty: number; label: string }[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
@@ -1695,6 +1696,51 @@ function App() {
       });
     };
 
+    // Gestures (wheel zoom, pan) move/scale the already-rendered canvas with
+    // a CSS transform; the scene is redrawn sharply once the gesture settles.
+    canvas.style.transformOrigin = "0 0";
+    canvas.style.willChange = "transform";
+
+    let settleTimer: number | null = null;
+
+    const clearCanvasCssTransform = () => {
+      if (canvas.style.transform) canvas.style.transform = "";
+    };
+
+    const applyCanvasCssTransform = () => {
+      const live = transformRef.current;
+      const rendered = renderTransformRef.current;
+      if (
+        live.x === rendered.x &&
+        live.y === rendered.y &&
+        live.k === rendered.k
+      ) {
+        clearCanvasCssTransform();
+        return;
+      }
+      const scale = live.k / rendered.k;
+      const dx = live.x - rendered.x * scale;
+      const dy = live.y - rendered.y * scale;
+      canvas.style.transform = `translate(${dx}px, ${dy}px) scale(${scale})`;
+    };
+
+    const settleGesture = () => {
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      clearCanvasCssTransform();
+      draw();
+    };
+
+    const scheduleGestureSettle = () => {
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        settleGesture();
+      }, 140);
+    };
+
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
@@ -1713,7 +1759,12 @@ function App() {
         (mouseY - transformRef.current.y) * (newK / transformRef.current.k);
       transformRef.current.k = newK;
 
-      requestDraw();
+      if (viewMode === "poly-blocks") {
+        applyCanvasCssTransform();
+        scheduleGestureSettle();
+      } else {
+        requestDraw();
+      }
     };
 
     canvas.addEventListener("wheel", handleWheel);
@@ -1815,6 +1866,8 @@ function App() {
 
     function draw() {
       if (!context) return;
+      clearCanvasCssTransform();
+      renderTransformRef.current = { ...transformRef.current };
       context.save();
       context.clearRect(0, 0, widthRef.current, heightRef.current);
       context.translate(transformRef.current.x, transformRef.current.y);
@@ -3955,7 +4008,7 @@ function App() {
         transformRef.current.x += dx;
         transformRef.current.y += dy;
         panStart = { x: event.clientX, y: event.clientY };
-        requestDraw();
+        applyCanvasCssTransform();
         return;
       }
 
@@ -4293,6 +4346,7 @@ function App() {
     };
 
     const handleMouseUp = () => {
+      const wasPanning = isPanning;
       isPanning = false;
       if (draggedEmptyModule) {
         const anchor = emptyModulePositionsRef.current.get(draggedEmptyModule);
@@ -4329,11 +4383,13 @@ function App() {
           restartSim();
         }
       }
+      if (wasPanning) settleGesture();
     };
 
     canvas.addEventListener("mouseup", handleMouseUp);
 
     const handleMouseLeave = () => {
+      const wasPanning = isPanning;
       mouseOverCanvasRef.current = false;
       isPanning = false;
       hoveredNodeRef.current = null;
@@ -4370,7 +4426,8 @@ function App() {
           simulationRef.current.alphaTarget(0);
         }
       }
-      requestDraw();
+      if (wasPanning) settleGesture();
+      else requestDraw();
     };
 
     canvas.addEventListener("mouseleave", handleMouseLeave);
@@ -4385,6 +4442,10 @@ function App() {
       if (drawFrame !== null) {
         cancelAnimationFrame(drawFrame);
         drawFrame = null;
+      }
+      if (settleTimer !== null) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
       }
       window.removeEventListener("resize", handleResize);
       if (simulationRef.current) {
@@ -4900,7 +4961,7 @@ function App() {
       </div>
 
       {/* Main content */}
-      <div className="flex-1 relative">
+      <div className="flex-1 relative overflow-hidden">
         <div className="absolute top-4 left-4 z-10 flex items-center gap-2">
           {!sidebarOpen && (
             <div

@@ -9,16 +9,13 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   `replace` directives, `go.work` multi-module roots, and cross-platform build
   tag matrices are not followed. Add when a real project needs them.
 
-- [ ] **Go graph density (rendering)** — value 3 / effort 3
-  `hardvoxel` produces 334 nodes / 18,613 edges (7,612 intra-package, 5,062
-  intra-file, 5,939 import). That is faithful: Go imports are namespace
-  imports, so every exported symbol is in scope for the whole importing file.
-
-  Do **not** aggregate imports or drop edges — that would invent semantics the
-  code does not have. Address the lag in the renderer instead: cull edges with
-  both endpoints off-screen, batch stroke paths, and consider zoom-level LOD
-  that never changes the underlying data. A separate "used symbols only" mode
-  could be added later as its own edge set, not as a replacement for scope.
+- [ ] **Renderer: static scene + interaction overlay** — value 4 / effort 4
+  Culling, stroke batching and CSS-transform gestures are in. The remaining
+  cost is full-scene repaints for hover, selection, node drags and the final
+  gesture redraw. Split the static graph (canvas) from an interaction overlay
+  (labels, highlighted edges) so hovering does not repaint 18k edges. WebGL
+  edges are the alternative if that is not enough. This is structural work,
+  not micro-optimization; defer until lag is a real blocker.
 
 - [ ] **Tauri: packaging** — value 3 / effort 2
   Produce installers for Linux/macOS/Windows, including per-platform Go
