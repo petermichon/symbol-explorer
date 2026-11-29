@@ -25,7 +25,15 @@ struct Project {
     graph: Option<String>,
 }
 
-const IGNORED_DIRS: &[&str] = &[
+// Mirrors src/projectFiles.ts for TypeScript: dependency and dot directories
+// are skipped everywhere, while root build outputs are skipped only at the
+// project root. A nested `src/build/` is real source.
+const ALWAYS_IGNORED_DIRS: &[&str] = &["node_modules"];
+const ROOT_IGNORED_DIRS: &[&str] = &["dist", "build", "out", "coverage", "vendor", "tmp"];
+
+// Go packages may legitimately be named `build`, but `testdata` is ignored by
+// the Go toolchain itself.
+const GO_IGNORED_DIRS: &[&str] = &[
     "node_modules",
     "dist",
     "build",
@@ -56,12 +64,20 @@ impl ProjectKind {
 #[derive(Default)]
 struct WatchState(Mutex<Option<notify::RecommendedWatcher>>);
 
-fn keep_entry(entry: &ignore::DirEntry) -> bool {
+fn keep_entry(entry: &ignore::DirEntry, kind: ProjectKind) -> bool {
     if entry.depth() == 0 {
         return true;
     }
     let name = entry.file_name().to_string_lossy();
-    !(IGNORED_DIRS.contains(&name.as_ref()) || name.starts_with('.'))
+    if name.starts_with('.') || ALWAYS_IGNORED_DIRS.contains(&name.as_ref()) {
+        return false;
+    }
+    match kind {
+        ProjectKind::TypeScript => {
+            !(entry.depth() == 1 && ROOT_IGNORED_DIRS.contains(&name.as_ref()))
+        }
+        ProjectKind::Go => !GO_IGNORED_DIRS.contains(&name.as_ref()),
+    }
 }
 
 fn is_relevant_file(name: &str, kind: ProjectKind) -> bool {
@@ -85,7 +101,7 @@ fn read_typescript_project(root: &Path) -> Result<(Vec<FileEntry>, Vec<FileEntry
         .git_global(false)
         .git_exclude(true)
         .follow_links(false)
-        .filter_entry(keep_entry);
+        .filter_entry(|entry| keep_entry(entry, ProjectKind::TypeScript));
 
     for entry in builder.build().flatten() {
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -144,7 +160,7 @@ fn go_fingerprint(root: &Path) -> Result<String, String> {
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
-        .filter_entry(keep_entry);
+        .filter_entry(|entry| keep_entry(entry, ProjectKind::Go));
 
     for entry in builder.build().flatten() {
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -263,7 +279,7 @@ fn watch_directories(root: &Path, kind: ProjectKind) -> Vec<PathBuf> {
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
-        .filter_entry(keep_entry);
+        .filter_entry(move |entry| keep_entry(entry, kind));
 
     for entry in builder.build().flatten() {
         if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
@@ -443,6 +459,28 @@ mod tests {
         assert!(!files.iter().any(|f| f.path.ends_with(".d.ts")));
         assert!(!files.iter().any(|f| f.path.ends_with(".js")));
         assert!(!files.iter().any(|f| f.path.contains("node_modules")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keeps_nested_build_directories_for_typescript() {
+        let root = temp_root("ts-nested-build");
+        fs::create_dir_all(root.join("src/build")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::create_dir_all(root.join("test/testdata")).unwrap();
+
+        fs::write(root.join("src/build/database.ts"), "export const db = 1;").unwrap();
+        fs::write(root.join("build/generated.ts"), "export const g = 1;").unwrap();
+        fs::write(root.join("test/testdata/fixture.ts"), "export const f = 1;").unwrap();
+
+        let (files, _) = read_typescript_project(&root).unwrap();
+
+        // `src/build` is source, while the root `build` is an output directory.
+        assert!(files.iter().any(|f| f.path == "src/build/database.ts"));
+        assert!(!files.iter().any(|f| f.path == "build/generated.ts"));
+        // `testdata` is only special to the Go toolchain.
+        assert!(files.iter().any(|f| f.path == "test/testdata/fixture.ts"));
 
         let _ = fs::remove_dir_all(&root);
     }
