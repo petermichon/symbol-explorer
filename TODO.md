@@ -9,16 +9,16 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   `replace` directives, `go.work` multi-module roots, and cross-platform build
   tag matrices are not followed. Add when a real project needs them.
 
-- [ ] **Renderer: static scene + interaction overlay** — value 4 / effort 4
-  Culling and stroke batching are in. Moving pan/zoom to a CSS transform on the
-  canvas element was tried and reverted: it magnified a fixed bitmap (blur),
-  used the transformed `getBoundingClientRect` as the wheel anchor (zoom
-  drift), and only transformed a rendered snapshot (blank edges until settle).
-  The remaining cost is full-scene repaints for wheel zoom, hover, selection and
-  node drags. Split the static graph (canvas) from an interaction overlay
-  (labels, highlighted edges) so hovering does not repaint 18k edges. WebGL
-  edges are the alternative if that is not enough. This is structural work,
-  not micro-optimization; defer until lag is a real blocker.
+- [ ] **Renderer: sharp edges while zooming** — value 2 / effort 4
+  Culling, stroke batching, one-device-pixel edges, a base/overlay canvas split
+  (hover no longer repaints the graph), snapshot panning and gesture-time LOD
+  are in. On dense graphs (>1500 filtered edges) wheel zoom and node/group
+  drags hide the edge layer while the gesture is active; zoom detail returns
+  160 ms after the last wheel event, drag detail on mouseup. That keeps the
+  Tauri/WebKitGTK window at ~57 fps instead of ~28 fps at DPR 2 (2800x1800
+  backing). Painting the full edge layer during gestures would need a
+  cached/transformed edge layer (soft edges) or WebGL. Revisit only if losing
+  edge detail during the gesture becomes a problem.
 
 - [ ] **Tauri: release automation** — value 2 / effort 2
   Build installers per platform in CI, sign/notarize where needed, and add an

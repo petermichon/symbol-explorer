@@ -105,9 +105,24 @@ import { openDirectoryDB } from "./directoryStore";
 const LAST_DIRECTORY_KEY = "symbol-explorer:last-directory";
 const LAST_NATIVE_PROJECT_KEY = "symbol-explorer:last-native-project";
 
+// Shared empty array so clearing hover does not allocate or re-render.
+const NO_HOVERED_EDGES: any[] = [];
+
+function sameHoveredEdges(a: any[], b: any[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const aId = a[i]?.id ?? a[i]?.key;
+    const bId = b[i]?.id ?? b[i]?.key;
+    if (aId !== bId) return false;
+  }
+  return true;
+}
+
 function App() {
   const runningInTauri = isTauri();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const resizeRef = useRef<(() => void) | null>(null);
   const sidebarOpenRef = useRef(false);
   const simulationRef = useRef<any>(null);
@@ -121,8 +136,21 @@ function App() {
   const mouseOverCanvasRef = useRef(false);
   const selectedNodeRef = useRef<string | null>(null);
   const transformRef = useRef({ x: 0, y: 0, k: 1 });
+  const panSnapshotRef = useRef<HTMLCanvasElement | null>(null);
+  const panOriginRef = useRef({ x: 0, y: 0 });
   const dprRef = useRef(window.devicePixelRatio || 1);
-  const fileLevelEdgesRef = useRef<{ key: string; sx: number; sy: number; tx: number; ty: number; label: string }[]>([]);
+  const fileLevelEdgesRef = useRef<{
+    key: string;
+    sx: number;
+    sy: number;
+    tx: number;
+    ty: number;
+    label: string;
+    sourceKey: string;
+    color: string;
+    width: number;
+    dashed: boolean;
+  }[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     const saved = localStorage.getItem("sidebarOpen");
     return saved !== null ? JSON.parse(saved) : true;
@@ -144,15 +172,9 @@ function App() {
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [symbolSearch, setSymbolSearch] = useState("");
-  const [hoveredEdges, setHoveredEdges] = useState<any[]>([]);
-  const hoveredEdgesRef = useRef<any[]>([]);
+  const hoveredEdgesRef = useRef<any[]>(NO_HOVERED_EDGES);
   const [simulationLocked, setSimulationLocked] = useState(false);
   const simulationLockedRef = useRef(false);
-
-  // Sync hoveredEdges ref with state
-  useEffect(() => {
-    hoveredEdgesRef.current = hoveredEdges;
-  }, [hoveredEdges]);
   const [forcesEnabled, setForcesEnabled] = useState(false);
   const forcesEnabledRef = useRef(false);
   const [chargeStrength, setChargeStrength] = useState(() => {
@@ -1673,6 +1695,8 @@ function App() {
     const canvas = canvasRef.current;
     const context = canvas.getContext("2d");
     if (!context) return;
+    const overlay = overlayCanvasRef.current;
+    const overlayContext = overlay?.getContext("2d") ?? null;
 
     const dpr = window.devicePixelRatio || 1;
     dprRef.current = dpr;
@@ -1691,6 +1715,15 @@ function App() {
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
     context.scale(dpr, dpr);
+
+    const syncOverlaySize = () => {
+      if (!overlay) return;
+      overlay.width = canvas.width;
+      overlay.height = canvas.height;
+      overlay.style.width = canvas.style.width;
+      overlay.style.height = canvas.style.height;
+    };
+    syncOverlaySize();
 
     const handleResize = () => {
       const newDpr = window.devicePixelRatio || 1;
@@ -1711,6 +1744,7 @@ function App() {
       canvas.height = height * newDpr;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
+      syncOverlaySize();
       context.setTransform(newDpr, 0, 0, newDpr, 0, 0);
       transformRef.current.x = width / 2;
       transformRef.current.y = height / 2;
@@ -1728,6 +1762,7 @@ function App() {
       widthRef.current = newWidth;
       canvas.width = newWidth * newDpr;
       canvas.style.width = `${newWidth}px`;
+      syncOverlaySize();
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.scale(newDpr, newDpr);
       transformRef.current.x = newWidth / 2;
@@ -1763,6 +1798,60 @@ function App() {
       });
     };
 
+    const clearOverlay = () => {
+      if (!overlay || !overlayContext) return;
+      overlayContext.setTransform(1, 0, 0, 1, 0, 0);
+      overlayContext.clearRect(0, 0, overlay.width, overlay.height);
+    };
+
+    // Hover highlights are hidden while zooming: they are not useful during
+    // the gesture and redrawing the overlay doubles the per-frame compositing.
+    let wheelActive = false;
+    let wheelTimer: number | null = null;
+    let dragActive = false;
+
+    let overlayFrame: number | null = null;
+    const requestOverlayDraw = () => {
+      if (overlayFrame !== null) return;
+      overlayFrame = requestAnimationFrame(() => {
+        overlayFrame = null;
+        drawOverlay();
+      });
+    };
+
+    // Panning only translates the scene, so keep the rendered pixels and
+    // offset them instead of repainting every edge. The scene is redrawn in
+    // full when the pan ends.
+    const capturePanSnapshot = () => {
+      const snapshot = document.createElement("canvas");
+      snapshot.width = canvas.width;
+      snapshot.height = canvas.height;
+      snapshot.getContext("2d")?.drawImage(canvas, 0, 0);
+      panSnapshotRef.current = snapshot;
+      panOriginRef.current = {
+        x: transformRef.current.x,
+        y: transformRef.current.y,
+      };
+    };
+
+    const blitPanSnapshot = (): boolean => {
+      const snapshot = panSnapshotRef.current;
+      if (!snapshot) return false;
+      const dpr = dprRef.current;
+      const dx = Math.round(
+        (transformRef.current.x - panOriginRef.current.x) * dpr,
+      );
+      const dy = Math.round(
+        (transformRef.current.y - panOriginRef.current.y) * dpr,
+      );
+      context.save();
+      context.setTransform(1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(snapshot, dx, dy);
+      context.restore();
+      return true;
+    };
+
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
       const rect = canvas.getBoundingClientRect();
@@ -1770,7 +1859,12 @@ function App() {
       const mouseY = event.clientY - rect.top;
 
       const zoomFactor = event.deltaY > 0 ? 0.9 : 1.1;
-      const newK = transformRef.current.k * zoomFactor;
+      // Keep the camera in a sane range; runaway zoom also makes the
+      // screen-space hairline width meaningless.
+      const newK = Math.min(
+        20,
+        Math.max(0.05, transformRef.current.k * zoomFactor),
+      );
 
       // Zoom towards mouse position
       transformRef.current.x =
@@ -1780,6 +1874,17 @@ function App() {
         mouseY -
         (mouseY - transformRef.current.y) * (newK / transformRef.current.k);
       transformRef.current.k = newK;
+
+      if (!wheelActive) {
+        wheelActive = true;
+        clearOverlay();
+      }
+      if (wheelTimer !== null) clearTimeout(wheelTimer);
+      wheelTimer = window.setTimeout(() => {
+        wheelTimer = null;
+        wheelActive = false;
+        draw();
+      }, 160);
 
       requestDraw();
     };
@@ -1881,8 +1986,14 @@ function App() {
     // Initial draw
     draw();
 
-    function draw() {
+    function drawBase() {
       if (!context) return;
+      // The base layer never reflects hover; that lives on the overlay so a
+      // hover change does not repaint thousands of edges.
+      const savedHoveredNode = hoveredNodeRef.current;
+      const savedHoveredEdges = hoveredEdgesRef.current;
+      hoveredNodeRef.current = null;
+      hoveredEdgesRef.current = NO_HOVERED_EDGES;
       context.save();
       context.clearRect(0, 0, widthRef.current, heightRef.current);
       context.translate(transformRef.current.x, transformRef.current.y);
@@ -3291,6 +3402,17 @@ function App() {
       });
 
       // Draw edges
+      // One device pixel: canvas strokes at 1 physical pixel use a much
+      // cheaper raster path than 2 CSS pixels (which is 4 device pixels at
+      // DPR 2), and thin edges read better on dense graphs.
+      const edgeLineWidth =
+        1 / (dprRef.current * transformRef.current.k);
+      // Dense graphs repaint the edge layer for every wheel frame or drag
+      // move, which is the difference between ~30 fps and ~60 fps in
+      // WebKitGTK. Zoom detail returns 160 ms after the last wheel event;
+      // drag detail returns on mouseup.
+      const drawEdges =
+        !(wheelActive || dragActive) || filteredEdges.length <= 1500;
       const hoveredNodes = hoveredNodeRef.current;
       const hoveredNodeId = Array.isArray(hoveredNodes)
         ? hoveredNodes[0]?.id
@@ -3329,6 +3451,7 @@ function App() {
         viewMode === "poly-solid" ||
         viewMode === "poly-blocks";
 
+      if (drawEdges) {
       if (isGroupingMode) {
         // Group edges by file-to-file connections for namespace imports
         const fileToNodes = new Map<string, any[]>();
@@ -3525,7 +3648,18 @@ function App() {
         });
 
         // Build file-level edge lines for hover detection in grouping mode
-        const fileEdgeLines: { key: string; sx: number; sy: number; tx: number; ty: number; label: string }[] = [];
+        const fileEdgeLines: {
+          key: string;
+          sx: number;
+          sy: number;
+          tx: number;
+          ty: number;
+          label: string;
+          sourceKey: string;
+          color: string;
+          width: number;
+          dashed: boolean;
+        }[] = [];
 
         // Draw single edges for file-to-file connections between file centroids
         fileConnections.forEach((targetMap, sourceFile) => {
@@ -3590,6 +3724,10 @@ function App() {
                 tx: points[i + 1].x,
                 ty: points[i + 1].y,
                 label: i === 0 ? label : "",
+                sourceKey: sourceFile,
+                color: edgeColor,
+                width: isWildcard ? 5 : lineWidth,
+                dashed: false,
               });
               queueSegment(
                 points[i],
@@ -3675,8 +3813,19 @@ function App() {
               tx: points[i + 1].x,
               ty: points[i + 1].y,
               label: i === 0 ? edge.label : "",
+              sourceKey,
+              color: namedColor,
+              width: edgeLineWidth,
+              dashed: isTypeOnly,
             });
-            queueSegment(points[i], points[i + 1], namedColor, 2, namedAlpha, isTypeOnly);
+            queueSegment(
+              points[i],
+              points[i + 1],
+              namedColor,
+              edgeLineWidth,
+              namedAlpha,
+              isTypeOnly,
+            );
           }
         });
 
@@ -3704,7 +3853,25 @@ function App() {
           }
 
           const symbolKey = `symbol:${edge.source.id}->${targetKey}`;
-          fileEdgeLines.push({ key: symbolKey, sx: edge.source.x, sy: edge.source.y, tx: targetX, ty: targetY, label: edge.label });
+          const sourceFolder = edge.source.data.folder || "";
+          const sourceKey = sourceFolder
+            ? `${sourceFolder}/${edge.source.data.file}`
+            : edge.source.data.file;
+          const symbolColor = colorScale(
+            folderMap.get(edge.source.id) || "root",
+          ) as string;
+          fileEdgeLines.push({
+            key: symbolKey,
+            sx: edge.source.x,
+            sy: edge.source.y,
+            tx: targetX,
+            ty: targetY,
+            label: edge.label,
+            sourceKey,
+            color: symbolColor,
+            width: edgeLineWidth,
+            dashed: false,
+          });
           const isOutgoingFromHovered =
             hoveredNodeId && edge.source.id === hoveredNodeId;
           const isOutgoingFromSelected =
@@ -3714,7 +3881,7 @@ function App() {
             { x: edge.source.x, y: edge.source.y },
             { x: targetX, y: targetY },
             colorScale(folderMap.get(edge.source.id) || "root") as string,
-            2,
+            edgeLineWidth,
             isOutgoingFromHovered || isOutgoingFromSelected || isEdgeHovered
               ? 1
               : edgeOpacity,
@@ -3792,7 +3959,7 @@ function App() {
           context.strokeStyle = colorScale(
             folderMap.get(edge.source.id) || "root",
           ) as string;
-          context.lineWidth = 2;
+          context.lineWidth = edgeLineWidth;
           const isOutgoingFromHovered =
             hoveredNodeId && edge.source.id === hoveredNodeId;
           const isOutgoingFromSelected =
@@ -3805,6 +3972,10 @@ function App() {
           context.stroke();
           context.globalAlpha = 1;
         });
+      }
+      } else {
+        // Zoom gesture: nodes and groups are enough detail while moving.
+        fileLevelEdgesRef.current = [];
       }
 
       // Draw collision and group bounding circles in polygon view
@@ -4010,6 +4181,207 @@ function App() {
       }
 
       context.restore();
+      hoveredNodeRef.current = savedHoveredNode;
+      hoveredEdgesRef.current = savedHoveredEdges;
+    }
+
+    function draw() {
+      drawBase();
+      drawOverlay();
+    }
+
+    function drawOverlay() {
+      if (!overlayContext || !overlay) return;
+      if (wheelActive || dragActive) return;
+
+      const dpr = dprRef.current;
+      overlayContext.setTransform(1, 0, 0, 1, 0, 0);
+      overlayContext.clearRect(0, 0, overlay.width, overlay.height);
+
+      const hoveredNode = hoveredNodeRef.current;
+      const hoveredEdges = hoveredEdgesRef.current;
+      if (!hoveredNode && hoveredEdges.length === 0) return;
+
+      overlayContext.save();
+      overlayContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+      overlayContext.translate(
+        transformRef.current.x,
+        transformRef.current.y,
+      );
+      overlayContext.scale(transformRef.current.k, transformRef.current.k);
+
+      const hoveredNodeList: any[] = Array.isArray(hoveredNode)
+        ? hoveredNode
+        : hoveredNode
+          ? [hoveredNode]
+          : [];
+      const hoveredNodeIds = new Set<string>(
+        hoveredNodeList.map((node: any) => node.id),
+      );
+
+      const hoveredEdgeIds = new Set<string>();
+      hoveredEdges.forEach((edge: any) => {
+        if (edge?.id) hoveredEdgeIds.add(edge.id);
+        if (edge?.source?.id) hoveredEdgeIds.add(edge.source.id);
+      });
+
+      const fileKeyOf = (node: any) => {
+        const folder = node?.data?.folder || "";
+        const file = node?.data?.file || "";
+        return folder ? `${folder}/${file}` : file;
+      };
+      const hoveredFileKeys = new Set(
+        hoveredNodeList.map(fileKeyOf).filter(Boolean),
+      );
+
+      if (viewMode === "edges") {
+        // Edges mode draws every symbol link, so highlight the hovered ones
+        // from the same data instead of the grouping-mode segment cache.
+        const hairline = 1 / (dpr * transformRef.current.k);
+        for (const edge of filteredEdges as any[]) {
+          const source = edge.source;
+          const target = edge.target;
+          if (!source || !target) continue;
+          if (
+            !hoveredEdgeIds.has(edge.id) &&
+            !hoveredNodeIds.has(source.id) &&
+            !hoveredFileKeys.has(fileKeyOf(source))
+          ) {
+            continue;
+          }
+
+          const dx = target.x - source.x;
+          const dy = target.y - source.y;
+          const distance = Math.sqrt(dx * dx + dy * dy);
+          const offset = 12;
+          let targetX = target.x;
+          let targetY = target.y;
+          if (distance > 0) {
+            targetX = source.x + (dx / distance) * (distance - offset);
+            targetY = source.y + (dy / distance) * (distance - offset);
+          }
+
+          overlayContext.beginPath();
+          overlayContext.moveTo(source.x, source.y);
+          overlayContext.lineTo(targetX, targetY);
+          overlayContext.strokeStyle = colorScale(
+            folderMap.get(source.id) || "root",
+          ) as string;
+          overlayContext.lineWidth = hairline;
+          overlayContext.globalAlpha = 1;
+          overlayContext.stroke();
+        }
+      } else {
+        for (const link of fileLevelEdgesRef.current) {
+          if (
+            !hoveredEdgeIds.has(link.key) &&
+            !hoveredFileKeys.has(link.sourceKey)
+          ) {
+            continue;
+          }
+          overlayContext.beginPath();
+          overlayContext.moveTo(link.sx, link.sy);
+          overlayContext.lineTo(link.tx, link.ty);
+          overlayContext.strokeStyle = link.color;
+          overlayContext.lineWidth = link.width;
+          overlayContext.globalAlpha = 1;
+          overlayContext.setLineDash(link.dashed ? [4, 4] : []);
+          overlayContext.stroke();
+        }
+        overlayContext.setLineDash([]);
+      }
+      overlayContext.globalAlpha = 1;
+
+      // Hover rings for the hovered node and the endpoints of a hovered edge.
+      const nodeById = new Map<string, any>();
+      filteredNodes.forEach((node: any) => nodeById.set(node.id, node));
+      const ringIds = new Set<string>([...hoveredNodeIds, ...hoveredEdgeIds]);
+      for (const id of ringIds) {
+        if (id === selectedNodeRef.current) continue;
+        const node = nodeById.get(id);
+        if (!node) continue;
+        overlayContext.beginPath();
+        overlayContext.arc(node.x, node.y, 8, 0, 2 * Math.PI);
+        overlayContext.fillStyle = "rgba(250, 250, 250, 0.5)";
+        overlayContext.fill();
+      }
+
+      const drawEdgeLabel = (label: string, midX: number, midY: number) => {
+        overlayContext.font =
+          '10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        const textWidth = overlayContext.measureText(label).width;
+        const padding = 6;
+        const rectWidth = textWidth + padding * 2;
+        const rectHeight = 20;
+        overlayContext.fillStyle = "rgba(9, 9, 11, 0.5)";
+        overlayContext.beginPath();
+        overlayContext.roundRect(
+          midX - rectWidth / 2,
+          midY - rectHeight / 2,
+          rectWidth,
+          rectHeight,
+          4,
+        );
+        overlayContext.fill();
+        overlayContext.fillStyle = "#fafafa";
+        overlayContext.textAlign = "center";
+        overlayContext.textBaseline = "middle";
+        overlayContext.fillText(label, midX, midY);
+      };
+
+      if (hoveredEdgeIds.size > 0) {
+        if (viewMode === "edges") {
+          for (const edge of filteredEdges as any[]) {
+            if (!edge.label || !hoveredEdgeIds.has(edge.id)) continue;
+            const target = edge.target;
+            const midX = (edge.source.x + target.x) / 2;
+            const midY = (edge.source.y + target.y) / 2;
+            drawEdgeLabel(edge.label, midX, midY);
+          }
+        } else {
+          for (const link of fileLevelEdgesRef.current) {
+            if (!link.label || !hoveredEdgeIds.has(link.key)) continue;
+            drawEdgeLabel(
+              link.label,
+              (link.sx + link.tx) / 2,
+              (link.sy + link.ty) / 2,
+            );
+          }
+        }
+      }
+
+      // Hover label for the node under the cursor.
+      if (
+        !Array.isArray(hoveredNode) &&
+        hoveredNode &&
+        hoveredNode.id !== selectedNodeRef.current &&
+        !hoverFromTreeRef.current
+      ) {
+        const lastDotIndex = hoveredNode.id.lastIndexOf(".");
+        const symbolPart = hoveredNode.id.substring(lastDotIndex + 1);
+        overlayContext.font =
+          'bold 10px system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        const symbolWidth = overlayContext.measureText(symbolPart).width;
+        const startX = hoveredNode.x - symbolWidth / 2;
+        const padding = 6;
+        const rectWidth = symbolWidth + padding * 2;
+        const rectHeight = 20;
+        const rectX = startX - padding;
+        const rectY = hoveredNode.y - 10 - rectHeight;
+
+        overlayContext.fillStyle = "rgba(9, 9, 11, 0.5)";
+        overlayContext.beginPath();
+        overlayContext.roundRect(rectX, rectY, rectWidth, rectHeight, 4);
+        overlayContext.fill();
+        overlayContext.fillStyle = "#fafafa";
+        overlayContext.fillText(
+          symbolPart,
+          startX,
+          rectY + rectHeight / 2 + 3,
+        );
+      }
+
+      overlayContext.restore();
     }
 
     drawRef.current = draw;
@@ -4023,7 +4395,7 @@ function App() {
         transformRef.current.x += dx;
         transformRef.current.y += dy;
         panStart = { x: event.clientX, y: event.clientY };
-        requestDraw();
+        if (!blitPanSnapshot()) requestDraw();
         return;
       }
 
@@ -4037,6 +4409,12 @@ function App() {
       mousePositionRef.current = { x: mouseX, y: mouseY };
 
       // Handle drag
+      if (draggedEmptyModule || draggedGroup || draggedNode) {
+        if (!dragActive) {
+          dragActive = true;
+          clearOverlay();
+        }
+      }
       if (draggedEmptyModule) {
         const anchor = emptyModulePositionsRef.current.get(draggedEmptyModule);
         if (anchor && draggedEmptyOffset) {
@@ -4169,37 +4547,29 @@ function App() {
         }
       }
 
-      if (found !== hoveredNodeRef.current) {
+      // Only redraw when the drawn hover state actually changed. Moving over
+      // empty space used to repaint the whole scene (and re-render React) on
+      // every mousemove.
+      const nodeChanged = found !== hoveredNodeRef.current;
+      if (nodeChanged) {
         hoverFromTreeRef.current = false;
         hoveredNodeRef.current = found;
-        canvas.style.cursor = found
-          ? "pointer"
-          : hoveredEmptyModule
-            ? "pointer"
-            : hoveredEdgesList.length > 0
-              ? "pointer"
-              : "default";
-        requestDraw();
       }
 
-      // Clear edge hover if node is hovered
-      if (found) {
-        setHoveredEdges([]);
-        requestDraw();
-      } else if (hoveredEmptyModule) {
-        setHoveredEdges([]);
-        canvas.style.cursor = "pointer";
-        requestDraw();
-      } else {
-        setHoveredEdges(hoveredEdgesList);
-        if (hoveredEdgesList.length > 0) {
-          canvas.style.cursor = "pointer";
-          requestDraw();
-        } else {
-          canvas.style.cursor = "default";
-          requestDraw();
-        }
+      const edgesChanged = !sameHoveredEdges(
+        hoveredEdgesRef.current,
+        hoveredEdgesList,
+      );
+      if (edgesChanged) {
+        hoveredEdgesRef.current = hoveredEdgesList;
       }
+
+      canvas.style.cursor =
+        found || hoveredEmptyModule || hoveredEdgesList.length > 0
+          ? "pointer"
+          : "default";
+
+      if (nodeChanged || edgesChanged) requestOverlayDraw();
     };
 
     canvas.addEventListener("mousemove", handleMouseMove);
@@ -4210,6 +4580,8 @@ function App() {
     const handleMouseDown = (event: MouseEvent) => {
       // Check if middle mouse button or shift key for panning
       if (event.button === 1 || event.shiftKey) {
+        capturePanSnapshot();
+        clearOverlay();
         isPanning = true;
         panStart = { x: event.clientX, y: event.clientY };
         event.preventDefault();
@@ -4361,6 +4733,8 @@ function App() {
     };
 
     const handleMouseUp = () => {
+      const wasPanning = isPanning;
+      const wasDragging = dragActive;
       isPanning = false;
       if (draggedEmptyModule) {
         const anchor = emptyModulePositionsRef.current.get(draggedEmptyModule);
@@ -4397,6 +4771,14 @@ function App() {
           restartSim();
         }
       }
+      if (wasPanning) {
+        panSnapshotRef.current = null;
+        draw();
+      }
+      if (wasDragging) {
+        dragActive = false;
+        requestDraw();
+      }
     };
 
     canvas.addEventListener("mouseup", handleMouseUp);
@@ -4404,8 +4786,12 @@ function App() {
     const handleMouseLeave = () => {
       mouseOverCanvasRef.current = false;
       isPanning = false;
+      dragActive = false;
+      panSnapshotRef.current = null;
       hoveredNodeRef.current = null;
-      setHoveredEdges([]);
+      if (hoveredEdgesRef.current.length > 0) {
+        hoveredEdgesRef.current = NO_HOVERED_EDGES;
+      }
       if (draggedEmptyModule) {
         const anchor = emptyModulePositionsRef.current.get(draggedEmptyModule);
         if (anchor) {
@@ -4453,6 +4839,14 @@ function App() {
       if (drawFrame !== null) {
         cancelAnimationFrame(drawFrame);
         drawFrame = null;
+      }
+      if (overlayFrame !== null) {
+        cancelAnimationFrame(overlayFrame);
+        overlayFrame = null;
+      }
+      if (wheelTimer !== null) {
+        clearTimeout(wheelTimer);
+        wheelTimer = null;
       }
       window.removeEventListener("resize", handleResize);
       if (simulationRef.current) {
@@ -4992,6 +5386,10 @@ function App() {
           )}
         </div>
         <canvas ref={canvasRef} width="100%" height="100%" />
+        <canvas
+          ref={overlayCanvasRef}
+          className="absolute inset-0 pointer-events-none"
+        />
         {isLoading && (
           <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 rounded-lg border border-neutral-700 bg-neutral-800/95 px-3 py-2 text-sm text-neutral-200 shadow-lg">
             <RefreshCw size={14} className="animate-spin" />
