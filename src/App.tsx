@@ -1967,12 +1967,32 @@ function App() {
 
     // Coalesce interaction redraws into one per animation frame.
     let drawFrame: number | null = null;
+    let lastDrawAt = 0;
     const requestDraw = () => {
       if (drawFrame !== null) return;
       drawFrame = requestAnimationFrame(() => {
         drawFrame = null;
         draw();
       });
+    };
+
+    // Direct manipulation should not wait a whole frame for feedback. Draw
+    // immediately when the previous frame is done; otherwise coalesce into
+    // the next animation frame.
+    const drawInteractive = () => {
+      if (!pixiReadyRef.current && filteredEdges.length > 1500) {
+        requestDraw();
+        return;
+      }
+      if (performance.now() - lastDrawAt < 8) {
+        requestDraw();
+        return;
+      }
+      if (drawFrame !== null) {
+        cancelAnimationFrame(drawFrame);
+        drawFrame = null;
+      }
+      draw();
     };
 
     const clearOverlay = () => {
@@ -2066,7 +2086,7 @@ function App() {
         draw();
       }, 160);
 
-      requestDraw();
+      drawInteractive();
     };
 
     canvas.addEventListener("wheel", handleWheel, { passive: false });
@@ -4375,6 +4395,7 @@ function App() {
     function draw() {
       drawBase();
       drawOverlay();
+      lastDrawAt = performance.now();
     }
 
     function drawOverlay() {
@@ -4586,7 +4607,7 @@ function App() {
         transformRef.current.x += dx;
         transformRef.current.y += dy;
         panStart = { x: event.clientX, y: event.clientY };
-        if (!blitPanSnapshot()) requestDraw();
+        if (!blitPanSnapshot()) drawInteractive();
         return;
       }
 
@@ -4604,6 +4625,12 @@ function App() {
         if (!dragActive) {
           dragActive = true;
           clearOverlay();
+          // Freeze the layout while dragging; restart it on drop. The node
+          // position is driven directly by the pointer, so there is no need
+          // for the simulation to reflow the graph under the cursor.
+          if (!simulationLockedRef.current && simulationRef.current) {
+            simulationRef.current.stop();
+          }
         }
       }
       if (draggedEmptyModule) {
@@ -4614,7 +4641,7 @@ function App() {
           const s = 15;
           polyBlocksRectsRef.current.rects.set(draggedEmptyModule, { x0: anchor.x - s, y0: anchor.y - s, x1: anchor.x + s, y1: anchor.y + s });
         }
-        requestDraw();
+        drawInteractive();
         return;
       }
       if (draggedGroup) {
@@ -4624,18 +4651,23 @@ function App() {
             n.y = mouseY + n._dragOffset.y;
           }
         });
-        requestDraw();
+        drawInteractive();
         return;
       }
       if (draggedNode) {
-        if (draggedNode._dragOffset) {
-          draggedNode.fx = mouseX + draggedNode._dragOffset.x;
-          draggedNode.fy = mouseY + draggedNode._dragOffset.y;
-        } else {
-          draggedNode.fx = mouseX;
-          draggedNode.fy = mouseY;
-        }
-        requestDraw();
+        const nextX = draggedNode._dragOffset
+          ? mouseX + draggedNode._dragOffset.x
+          : mouseX;
+        const nextY = draggedNode._dragOffset
+          ? mouseY + draggedNode._dragOffset.y
+          : mouseY;
+        draggedNode.fx = nextX;
+        draggedNode.fy = nextY;
+        // The simulation is stopped during the drag, so apply the position
+        // directly instead of waiting for a tick to copy fx/fy to x/y.
+        draggedNode.x = nextX;
+        draggedNode.y = nextY;
+        drawInteractive();
         return;
       }
 
@@ -4814,9 +4846,6 @@ function App() {
         const dy = mouseY - node.y;
         if (dx * dx + dy * dy < pickRadius) {
           draggedNode = node;
-          if (!simulationLockedRef.current && simulationRef.current) {
-            simulationRef.current.alpha(0.3).restart();
-          }
           node._snapTarget = null;
           node._dragOffset = { x: node.x - mouseX, y: node.y - mouseY };
           draggedNode.fx = node.x;
@@ -4969,12 +4998,16 @@ function App() {
       if (wasDragging) {
         dragActive = false;
         requestDraw();
+        if (!simulationLockedRef.current && simulationRef.current) {
+          simulationRef.current.alphaTarget(0).alpha(0.3).restart();
+        }
       }
     };
 
     canvas.addEventListener("mouseup", handleMouseUp);
 
     const handleMouseLeave = () => {
+      const wasDragging = dragActive;
       mouseOverCanvasRef.current = false;
       isPanning = false;
       dragActive = false;
@@ -5016,6 +5049,9 @@ function App() {
         }
       }
       requestDraw();
+      if (wasDragging && !simulationLockedRef.current && simulationRef.current) {
+        simulationRef.current.alpha(0.3).restart();
+      }
     };
 
     canvas.addEventListener("mouseleave", handleMouseLeave);
