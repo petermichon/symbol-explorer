@@ -125,6 +125,12 @@ function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
+  const canvasRectRef = useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const pixiAppRef = useRef<Application | null>(null);
   const pixiLayerRef = useRef<Container | null>(null);
   const pixiReadyRef = useRef(false);
@@ -1711,10 +1717,15 @@ function App() {
     const layer = pixiLayerRef.current;
     if (!pixiReadyRef.current || !app || !layer) return;
 
+    const visible = links.length > 0 && mode === "poly-blocks";
+    // A full-size transparent WebGL layer still costs compositing time.
+    app.canvas.style.display = visible ? "block" : "none";
+
     const children = layer.removeChildren();
     for (const child of children) child.destroy();
+    if (!visible) return;
 
-    if (links.length > 0 && mode === "poly-blocks") {
+    {
       const byStyle = new Map<
         string,
         { graphics: Graphics; alpha: number }
@@ -1876,6 +1887,19 @@ function App() {
     };
     syncOverlaySize();
 
+    // Reading the canvas rect on every wheel/pointer event forces a layout
+    // query; the position only changes on resize/sidebar changes.
+    const syncCanvasRect = () => {
+      const rect = canvas.getBoundingClientRect();
+      canvasRectRef.current = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    syncCanvasRect();
+
     const handleResize = () => {
       const newDpr = window.devicePixelRatio || 1;
       const dprChanged = newDpr !== dprRef.current;
@@ -1896,6 +1920,7 @@ function App() {
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       syncOverlaySize();
+      syncCanvasRect();
       context.setTransform(newDpr, 0, 0, newDpr, 0, 0);
       transformRef.current.x = width / 2;
       transformRef.current.y = height / 2;
@@ -1914,6 +1939,7 @@ function App() {
       canvas.width = newWidth * newDpr;
       canvas.style.width = `${newWidth}px`;
       syncOverlaySize();
+      syncCanvasRect();
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.scale(newDpr, newDpr);
       transformRef.current.x = newWidth / 2;
@@ -1953,6 +1979,9 @@ function App() {
       if (!overlay || !overlayContext) return;
       overlayContext.setTransform(1, 0, 0, 1, 0, 0);
       overlayContext.clearRect(0, 0, overlay.width, overlay.height);
+      // Transparent layers still cost compositing time; only show it while
+      // there is a hover highlight to draw.
+      overlay.style.display = "none";
     };
 
     // Hover highlights are hidden while zooming: they are not useful during
@@ -2005,7 +2034,7 @@ function App() {
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault();
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
       const mouseX = event.clientX - rect.left;
       const mouseY = event.clientY - rect.top;
 
@@ -2040,7 +2069,7 @@ function App() {
       requestDraw();
     };
 
-    canvas.addEventListener("wheel", handleWheel);
+    canvas.addEventListener("wheel", handleWheel, { passive: false });
 
     if (viewMode === "poly-blocks") {
       const needsInit = filteredNodes.length > 0 && (
@@ -4352,13 +4381,17 @@ function App() {
       if (!overlayContext || !overlay) return;
       if (wheelActive || dragActive) return;
 
-      const dpr = dprRef.current;
-      overlayContext.setTransform(1, 0, 0, 1, 0, 0);
-      overlayContext.clearRect(0, 0, overlay.width, overlay.height);
-
       const hoveredNode = hoveredNodeRef.current;
       const hoveredEdges = hoveredEdgesRef.current;
-      if (!hoveredNode && hoveredEdges.length === 0) return;
+      if (!hoveredNode && hoveredEdges.length === 0) {
+        clearOverlay();
+        return;
+      }
+
+      const dpr = dprRef.current;
+      overlay.style.display = "block";
+      overlayContext.setTransform(1, 0, 0, 1, 0, 0);
+      overlayContext.clearRect(0, 0, overlay.width, overlay.height);
 
       overlayContext.save();
       overlayContext.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -4557,7 +4590,7 @@ function App() {
         return;
       }
 
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
       const mouseX =
         (event.clientX - rect.left - transformRef.current.x) /
         transformRef.current.k;
@@ -4746,7 +4779,7 @@ function App() {
         return;
       }
 
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvasRectRef.current ?? canvas.getBoundingClientRect();
       const mouseX =
         (event.clientX - rect.left - transformRef.current.x) /
         transformRef.current.k;
@@ -5552,7 +5585,7 @@ function App() {
           ref={canvasRef}
           width="100%"
           height="100%"
-          style={{ position: "relative", zIndex: 1 }}
+          style={{ position: "relative", zIndex: 1, touchAction: "none" }}
         />
         <canvas
           ref={overlayCanvasRef}
