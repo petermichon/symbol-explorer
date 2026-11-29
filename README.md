@@ -142,6 +142,7 @@ CI (`.github/workflows/ci.yml`) runs all three on every push and pull request.
 - Go extractor (`go-extractor/`) emits the same document, stdlib only
 - Unresolved imports panel for specifiers that point at no source file
 - Multiple graph views: force simulation, circles, boxes, polygon/poly-block layouts, oriented rectangles, and parametric curve modes
+- WebGL (PixiJS) edge rendering for Poly Blocks, with a Canvas2D fallback
 - Module and symbol tree sidebar with expand/collapse and hide/show
 - Edge-category filters (imports, type-only, re-exports, dynamic, same-file, same-package)
 - Symbol search that reveals hidden nodes and centers the graph on a match

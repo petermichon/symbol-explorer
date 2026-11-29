@@ -9,16 +9,14 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   `replace` directives, `go.work` multi-module roots, and cross-platform build
   tag matrices are not followed. Add when a real project needs them.
 
-- [ ] **Renderer: sharp edges while zooming** — value 2 / effort 4
-  Culling, stroke batching, one-device-pixel edges, a base/overlay canvas split
-  (hover no longer repaints the graph), snapshot panning and gesture-time LOD
-  are in. On dense graphs (>1500 filtered edges) wheel zoom and node/group
-  drags hide the edge layer while the gesture is active; zoom detail returns
-  160 ms after the last wheel event, drag detail on mouseup. That keeps the
-  Tauri/WebKitGTK window at ~57 fps instead of ~28 fps at DPR 2 (2800x1800
-  backing). Painting the full edge layer during gestures would need a
-  cached/transformed edge layer (soft edges) or WebGL. Revisit only if losing
-  edge detail during the gesture becomes a problem.
+- [ ] **Renderer: extend the WebGL edge layer beyond Poly Blocks** — value 2 / effort 2
+  Poly Blocks paints its edge layer with PixiJS/WebGL (~2 ms per update in the
+  Tauri webview) and keeps full edge detail at ~60 fps during wheel, pan and
+  drag at DPR 2. The Edges view and the other grouping modes still use
+  Canvas2D with the gesture-time LOD fallback. Extending the Pixi layer to
+  those modes would remove the LOD there; moving nodes and labels to the GPU
+  as well would make the whole scene WebGL. Also consider code-splitting
+  PixiJS (~167 kB gzip) if initial parse time becomes noticeable.
 
 - [ ] **Tauri: release automation** — value 2 / effort 2
   Build installers per platform in CI, sign/notarize where needed, and add an
