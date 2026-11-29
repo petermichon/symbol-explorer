@@ -595,6 +595,14 @@ function App() {
     return { filteredNodes: visibleNodes, filteredEdges: visibleEdges };
   }, [generatedNodes, generatedEdges, hiddenPaths, hiddenSymbols, emptyFileGroups, edgeFilters]);
 
+  // Module-level edges belong to empty files, which are rendered as blocks and
+  // are not part of the force simulation. D3's link force throws if they are
+  // passed along with symbol endpoints, so keep them out of the physics.
+  const simulationEdges = useMemo(
+    () => filteredEdges.filter((edge: any) => !edge.moduleSource),
+    [filteredEdges],
+  );
+
   const handleHoverPath = useCallback(
     (path: string | null, isFolder: boolean = false) => {
       hoverFromTreeRef.current = path !== null;
@@ -2088,7 +2096,7 @@ function App() {
       simulation.force(
         "link",
         d3
-          .forceLink(filteredEdges as any)
+          .forceLink(simulationEdges as any)
           .id((d: any) => d.id)
           .distance(linkDistance),
       );
@@ -5243,7 +5251,7 @@ function App() {
           simulationRef.current.force(
             "link",
             d3
-              .forceLink(filteredEdges as any)
+              .forceLink(simulationEdges as any)
               .id((d: any) => d.id)
               .distance(linkDistance),
           );
@@ -5279,7 +5287,7 @@ function App() {
       simulationRef.current.nodes(filteredNodes as any);
       const linkForce = simulationRef.current.force("link");
       if (linkForce) {
-        (linkForce as any).links(filteredEdges as any);
+        (linkForce as any).links(simulationEdges as any);
       }
       const isGroupingMode = viewMode !== "edges";
       const isLegacy = viewMode === "oriented-rect-roundpoly" || viewMode === "oriented-rect-roundpoly2";
