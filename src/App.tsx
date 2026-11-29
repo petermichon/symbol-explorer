@@ -100,6 +100,10 @@ import {
 } from "./components/ui";
 import { openDirectoryDB } from "./directoryStore";
 
+// Remember the project to reopen after a reload. The browser path stores the
+// IndexedDB record id; the desktop shell stores the native directory path.
+const LAST_DIRECTORY_KEY = "symbol-explorer:last-directory";
+const LAST_NATIVE_PROJECT_KEY = "symbol-explorer:last-native-project";
 
 function App() {
   const runningInTauri = isTauri();
@@ -449,6 +453,7 @@ function App() {
   const [directoryHandle, setDirectoryHandle] = useState<any>(null);
   const [nativeProjectRoot, setNativeProjectRoot] = useState<string | null>(null);
   const nativeProjectRootRef = useRef<string | null>(null);
+  const restoredNativeRef = useRef(false);
   const reloadingRef = useRef(false);
   const [savedDirectories, setSavedDirectories] = useState<any[]>([]);
   const [showDirectoryDropdown, setShowDirectoryDropdown] = useState(false);
@@ -458,6 +463,14 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const graphJsonInputRef = useRef<HTMLInputElement>(null);
   const supportsFileSystemAccess = "showDirectoryPicker" in window;
+
+  // Most recently opened directory, used for the one-click reopen affordance.
+  const lastDirectory =
+    savedDirectories.find(
+      (dir) => dir.id === localStorage.getItem(LAST_DIRECTORY_KEY),
+    ) ??
+    savedDirectories[0] ??
+    null;
 
   const { nodes: generatedNodes, edges: generatedEdges } = useMemo(
     () => (customData ? customData : { nodes: [], edges: [] }),
@@ -1149,12 +1162,13 @@ function App() {
   );
 
   const loadNativeProject = useCallback(
-    async (root: string) => {
+    async (root: string, silent = false) => {
       setIsLoading(true);
       try {
         const project = await loadTauriProject(root);
         setNativeProjectRoot(root);
         nativeProjectRootRef.current = root;
+        localStorage.setItem(LAST_NATIVE_PROJECT_KEY, root);
 
         if (project.kind === "go") {
           if (!project.graph) throw new Error("Go extractor returned no graph");
@@ -1180,7 +1194,13 @@ function App() {
         );
       } catch (err) {
         console.error("Error loading native project:", err);
-        alert("Error loading project: " + (err as Error).message);
+        const message = err instanceof Error ? err.message : String(err);
+        if (!silent) {
+          alert("Error loading project: " + message);
+        } else if (message.startsWith("Not a directory")) {
+          // The remembered project is gone; stop trying to reopen it.
+          localStorage.removeItem(LAST_NATIVE_PROJECT_KEY);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -1293,6 +1313,7 @@ function App() {
 
       setCurrentProjectId(id);
       applyProjectUiState(uiStateKeyForDirectory(id));
+      localStorage.setItem(LAST_DIRECTORY_KEY, id);
 
       // Save to IndexedDB
       try {
@@ -1468,8 +1489,14 @@ function App() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showDirectoryDropdown]);
 
-  // Load saved directories on mount
+  // Load saved directories on mount and reopen the last project when the
+  // browser still grants read access. A fresh page load has no user
+  // activation, so if the grant lapsed we leave a one-click reopen button in
+  // the empty state instead of prompting.
   useEffect(() => {
+    if (runningInTauri) return;
+    let cancelled = false;
+
     const loadSavedDirectories = async () => {
       try {
         const db = await openDirectoryDB();
@@ -1486,23 +1513,35 @@ function App() {
           (a, b) => b.timestamp - a.timestamp,
         );
         setSavedDirectories(sortedDirectories);
+        if (cancelled) return;
 
-        // Auto-load the most recent directory if it has read permission
-        if (sortedDirectories.length > 0) {
-          const mostRecent = sortedDirectories[0];
+        const lastId = localStorage.getItem(LAST_DIRECTORY_KEY);
+        const mostRecent =
+          sortedDirectories.find((dir) => dir.id === lastId) ??
+          sortedDirectories[0];
+        if (!mostRecent) return;
+
+        try {
+          const permission = await mostRecent.handle.queryPermission({
+            mode: "read",
+          });
+          if (cancelled || permission !== "granted") return;
+
+          // A granted handle can still point at a moved or deleted directory.
+          try {
+            await mostRecent.handle.values().next();
+          } catch {
+            localStorage.removeItem(LAST_DIRECTORY_KEY);
+            return;
+          }
+
           setDirectoryHandle(mostRecent.handle);
           setCurrentProjectId(mostRecent.id);
           applyProjectUiState(uiStateKeyForDirectory(mostRecent.id));
-          try {
-            const permission = await mostRecent.handle.queryPermission({
-              mode: "read",
-            });
-            if (permission === "granted") {
-              await loadDirectoryData(mostRecent.handle);
-            }
-          } catch (err) {
-            console.warn("Permission check failed:", err);
-          }
+          localStorage.setItem(LAST_DIRECTORY_KEY, mostRecent.id);
+          await loadDirectoryData(mostRecent.handle);
+        } catch (err) {
+          console.warn("Permission check failed:", err);
         }
       } catch (err) {
         console.warn("Failed to load saved directories:", err);
@@ -1510,7 +1549,19 @@ function App() {
     };
 
     loadSavedDirectories();
-  }, [applyProjectUiState, loadDirectoryData]);
+    return () => {
+      cancelled = true;
+    };
+  }, [applyProjectUiState, loadDirectoryData, runningInTauri]);
+
+  // Desktop shell: reopen the last native project. There is no permission
+  // gesture to wait for, so this can happen on load.
+  useEffect(() => {
+    if (!runningInTauri || restoredNativeRef.current) return;
+    restoredNativeRef.current = true;
+    const root = localStorage.getItem(LAST_NATIVE_PROJECT_KEY);
+    if (root) void loadNativeProject(root, true);
+  }, [loadNativeProject, runningInTauri]);
 
   const handleLoadSavedDirectory = useCallback(
     async (id: string) => {
@@ -1519,9 +1570,23 @@ function App() {
 
       try {
         setIsLoading(true);
+
+        // Reopening from a click provides the activation a lapsed permission
+        // grant needs; queryPermission alone cannot recover it.
+        if (typeof dir.handle.requestPermission === "function") {
+          const permission = await dir.handle.requestPermission({
+            mode: "read",
+          });
+          if (permission !== "granted") {
+            console.warn(`Read access to "${dir.name}" was not granted`);
+            return;
+          }
+        }
+
         setDirectoryHandle(dir.handle);
         setCurrentProjectId(dir.id);
         applyProjectUiState(uiStateKeyForDirectory(dir.id));
+        localStorage.setItem(LAST_DIRECTORY_KEY, dir.id);
         await loadDirectoryData(dir.handle);
 
         // Update timestamp to move to top
@@ -1563,6 +1628,9 @@ function App() {
       const store = tx.objectStore("directories");
       await store.delete(id);
 
+      if (localStorage.getItem(LAST_DIRECTORY_KEY) === id) {
+        localStorage.removeItem(LAST_DIRECTORY_KEY);
+      }
       setSavedDirectories((prev) => prev.filter((d) => d.id !== id));
     } catch (err) {
       console.error("Error removing directory:", err);
@@ -4935,9 +5003,28 @@ function App() {
             <div className="text-center">
               <FolderOpen size={64} className="text-neutral-600 mx-auto mb-4" />
               <p className="text-neutral-400 text-lg mb-2">No data loaded</p>
-              <p className="text-neutral-500 text-sm">
-                Click the folder icon in the sidebar to import a directory
-              </p>
+              {lastDirectory ? (
+                <>
+                  <p className="text-neutral-500 text-sm mb-3">
+                    Reopen your last project to restore the graph
+                  </p>
+                  <button
+                    onClick={() => {
+                      void handleLoadSavedDirectory(lastDirectory.id);
+                    }}
+                    className="pointer-events-auto inline-flex items-center gap-2 rounded-lg border border-neutral-700 bg-neutral-800 px-3 py-2 text-sm text-neutral-200 hover:bg-neutral-700 cursor-pointer"
+                  >
+                    <FolderGit2 size={14} />
+                    <span>Reopen {lastDirectory.name}</span>
+                  </button>
+                </>
+              ) : (
+                <p className="text-neutral-500 text-sm">
+                  {runningInTauri
+                    ? "Click the folder icon in the sidebar to open a project"
+                    : "Click the folder icon in the sidebar to import a directory"}
+                </p>
+              )}
             </div>
           </div>
         )}
