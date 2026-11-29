@@ -182,6 +182,10 @@ function App() {
     () => loadProjectUiState("default").hiddenSymbols,
   );
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [webglEdges, setWebglEdges] = useState(
+    () => localStorage.getItem("webglEdges") !== "0",
+  );
+  const webglEdgesRef = useRef(webglEdges);
   const [symbolSearch, setSymbolSearch] = useState("");
   const hoveredEdgesRef = useRef<any[]>(NO_HOVERED_EDGES);
   const [simulationLocked, setSimulationLocked] = useState(false);
@@ -1708,10 +1712,18 @@ function App() {
     runningInTauri,
   ]);
 
+  useEffect(() => {
+    webglEdgesRef.current = webglEdges;
+    localStorage.setItem("webglEdges", webglEdges ? "1" : "0");
+    drawRef.current?.();
+  }, [webglEdges]);
+
   function syncPixiCamera(): boolean {
     const app = pixiAppRef.current;
     const layer = pixiLayerRef.current;
-    if (!pixiReadyRef.current || !app || !layer) return false;
+    if (!pixiReadyRef.current || !webglEdgesRef.current || !app || !layer) {
+      return false;
+    }
     layer.position.set(transformRef.current.x, transformRef.current.y);
     layer.scale.set(transformRef.current.k);
     app.renderer.render(app.stage);
@@ -1726,6 +1738,13 @@ function App() {
     const app = pixiAppRef.current;
     const layer = pixiLayerRef.current;
     if (!pixiReadyRef.current || !app || !layer) return;
+
+    if (!webglEdgesRef.current) {
+      app.canvas.style.display = "none";
+      const stale = layer.removeChildren();
+      for (const child of stale) child.destroy();
+      return;
+    }
 
     const visible = links.length > 0 && mode === "poly-blocks";
     // A full-size transparent WebGL layer still costs compositing time.
@@ -3620,7 +3639,7 @@ function App() {
       // WebKitGTK. Zoom detail returns 160 ms after the last wheel event;
       // drag detail returns on mouseup.
       const drawEdges =
-        pixiReadyRef.current ||
+        (pixiReadyRef.current && webglEdgesRef.current) ||
         !(wheelActive || dragActive) ||
         filteredEdges.length <= 1500;
       const hoveredNodes = hoveredNodeRef.current;
@@ -3750,7 +3769,13 @@ function App() {
         };
 
         const flushSegments = () => {
-          if (pixiReadyRef.current && viewMode === "poly-blocks") return;
+          if (
+            pixiReadyRef.current &&
+            webglEdgesRef.current &&
+            viewMode === "poly-blocks"
+          ) {
+            return;
+          }
           segmentBuckets.forEach((bucket) => {
             const points = bucket.points;
             if (points.length === 0) return;
@@ -5898,6 +5923,23 @@ function App() {
                 </label>
               ))}
             </div>
+            <label
+              className="mt-3 flex items-start gap-2 text-sm text-neutral-300 cursor-pointer select-none"
+              title="Use the PixiJS/WebGL edge layer in Poly Blocks. Turn off if WebKitGTK on Linux feels smoother with Canvas2D."
+            >
+              <input
+                type="checkbox"
+                checked={webglEdges}
+                onChange={(event) => setWebglEdges(event.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-neutral-400 cursor-pointer"
+              />
+              <span>
+                WebGL edges
+                <span className="block text-xs text-neutral-500">
+                  Uncheck if the desktop app feels smoother without it
+                </span>
+              </span>
+            </label>
           </div>
           <div>
             <label className="block text-sm text-neutral-500 mb-2 text-xs uppercase tracking-wide">
