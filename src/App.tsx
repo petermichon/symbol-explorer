@@ -125,6 +125,9 @@ function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
+  const pixiAppRef = useRef<Application | null>(null);
+  const pixiLayerRef = useRef<Container | null>(null);
+  const pixiReadyRef = useRef(false);
   const resizeRef = useRef<(() => void) | null>(null);
   const sidebarOpenRef = useRef(false);
   const simulationRef = useRef<any>(null);
@@ -1691,6 +1694,144 @@ function App() {
     runningInTauri,
   ]);
 
+  function syncPixiEdges(
+    links: typeof fileLevelEdgesRef.current,
+    selectedFileKey: string | null,
+    mode: string,
+  ) {
+    const app = pixiAppRef.current;
+    const layer = pixiLayerRef.current;
+    if (!pixiReadyRef.current || !app || !layer) return;
+
+    const children = layer.removeChildren();
+    for (const child of children) child.destroy();
+
+    if (links.length > 0 && mode === "poly-blocks") {
+      const byStyle = new Map<
+        string,
+        { graphics: Graphics; alpha: number }
+      >();
+      const addLine = (
+        graphics: Graphics,
+        sx: number,
+        sy: number,
+        tx: number,
+        ty: number,
+        dashed: boolean,
+      ) => {
+        if (!dashed) {
+          graphics.moveTo(sx, sy).lineTo(tx, ty);
+          return;
+        }
+        const dx = tx - sx;
+        const dy = ty - sy;
+        const length = Math.sqrt(dx * dx + dy * dy);
+        if (length === 0) return;
+        const ux = dx / length;
+        const uy = dy / length;
+        for (let start = 0; start < length; start += 8) {
+          const end = Math.min(start + 4, length);
+          graphics
+            .moveTo(sx + ux * start, sy + uy * start)
+            .lineTo(sx + ux * end, sy + uy * end);
+        }
+      };
+
+      for (const link of links) {
+        const highlighted = selectedFileKey === link.sourceKey;
+        const alpha = highlighted ? 1 : 0.6;
+        const key = `${link.color}|${link.width}|${link.dashed ? 1 : 0}|${alpha}`;
+        let entry = byStyle.get(key);
+        if (!entry) {
+          const graphics = new Graphics();
+          entry = { graphics, alpha };
+          byStyle.set(key, entry);
+          layer.addChild(graphics);
+        }
+        addLine(
+          entry.graphics,
+          link.sx,
+          link.sy,
+          link.tx,
+          link.ty,
+          link.dashed,
+        );
+      }
+
+      for (const [key, entry] of byStyle) {
+        const [color, width] = key.split("|");
+        entry.graphics.stroke({
+          width: Number(width),
+          color,
+          alpha: entry.alpha,
+          cap: "butt",
+        });
+      }
+    }
+
+    layer.position.set(transformRef.current.x, transformRef.current.y);
+    layer.scale.set(transformRef.current.k);
+    app.renderer.render(app.stage);
+  }
+
+  useEffect(() => {
+    const host = pixiHostRef.current;
+    if (!host) return;
+    let cancelled = false;
+
+    const init = async () => {
+      const instance = new Application();
+      await instance.init({
+        width: Math.max(1, host.clientWidth || window.innerWidth),
+        height: Math.max(1, host.clientHeight || window.innerHeight),
+        backgroundAlpha: 0,
+        antialias: false,
+        resolution: window.devicePixelRatio || 1,
+        autoDensity: true,
+        preference: "webgl",
+        powerPreference: "high-performance",
+      });
+      if (cancelled) {
+        instance.destroy(true, { children: true });
+        return;
+      }
+      const layer = new Container();
+      instance.stage.addChild(layer);
+      instance.canvas.style.position = "absolute";
+      instance.canvas.style.inset = "0";
+      instance.canvas.style.pointerEvents = "none";
+      host.appendChild(instance.canvas);
+      instance.ticker.stop();
+      pixiAppRef.current = instance;
+      pixiLayerRef.current = layer;
+      pixiReadyRef.current = true;
+      drawRef.current?.();
+    };
+    void init().catch((error) => console.error("Pixi init failed:", error));
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const instance = pixiAppRef.current;
+      if (!entry || !instance) return;
+      instance.renderer.resize(
+        Math.max(1, entry.contentRect.width),
+        Math.max(1, entry.contentRect.height),
+        window.devicePixelRatio || 1,
+      );
+      drawRef.current?.();
+    });
+    observer.observe(host);
+
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      pixiReadyRef.current = false;
+      pixiLayerRef.current = null;
+      pixiAppRef.current?.destroy(true, { children: true });
+      pixiAppRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     if (!canvasRef.current) return;
 
@@ -1727,48 +1868,6 @@ function App() {
     };
     syncOverlaySize();
 
-    // WebGL edge layer (prototype). Groups, nodes, labels and the hover
-    // overlay stay on the Canvas2D layers; only the expensive edge raster is
-    // moved to the GPU.
-    const pixiHost = pixiHostRef.current;
-    let pixiApp: Application | null = null;
-    let pixiLayer: Container | null = null;
-    let pixiReady = false;
-    let cancelled = false;
-
-    if (pixiHost) {
-      const app = new Application();
-      app
-        .init({
-          width,
-          height,
-          backgroundAlpha: 0,
-          antialias: false,
-          resolution: dpr,
-          autoDensity: true,
-          preference: "webgl",
-          powerPreference: "high-performance",
-        })
-        .then(() => {
-          if (cancelled) {
-            app.destroy(true, { children: true });
-            return;
-          }
-          pixiApp = app;
-          pixiLayer = new Container();
-          app.stage.addChild(pixiLayer);
-          app.canvas.style.position = "absolute";
-          app.canvas.style.inset = "0";
-          app.canvas.style.pointerEvents = "none";
-          pixiHost.appendChild(app.canvas);
-          pixiReady = true;
-          // Render only when the graph is redrawn; no idle GPU loop.
-          app.ticker.stop();
-          draw();
-        })
-        .catch((error) => console.error("Pixi init failed:", error));
-    }
-
     const handleResize = () => {
       const newDpr = window.devicePixelRatio || 1;
       const dprChanged = newDpr !== dprRef.current;
@@ -1789,7 +1888,6 @@ function App() {
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       syncOverlaySize();
-      if (pixiApp) pixiApp.renderer.resize(width, height, newDpr);
       context.setTransform(newDpr, 0, 0, newDpr, 0, 0);
       transformRef.current.x = width / 2;
       transformRef.current.y = height / 2;
@@ -1808,9 +1906,6 @@ function App() {
       canvas.width = newWidth * newDpr;
       canvas.style.width = `${newWidth}px`;
       syncOverlaySize();
-      if (pixiApp) {
-        pixiApp.renderer.resize(newWidth, heightRef.current, newDpr);
-      }
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.scale(newDpr, newDpr);
       transformRef.current.x = newWidth / 2;
@@ -2033,83 +2128,6 @@ function App() {
 
     // Initial draw
     draw();
-
-    function syncPixiEdges(
-      links: typeof fileLevelEdgesRef.current,
-      selectedFileKey: string | null,
-    ) {
-      if (!pixiReady || !pixiApp || !pixiLayer) return;
-
-      const children = pixiLayer.removeChildren();
-      for (const child of children) child.destroy();
-
-      if (links.length > 0 && viewMode === "poly-blocks") {
-        const byStyle = new Map<
-          string,
-          { graphics: Graphics; alpha: number }
-        >();
-        const addLine = (
-          graphics: Graphics,
-          sx: number,
-          sy: number,
-          tx: number,
-          ty: number,
-          dashed: boolean,
-        ) => {
-          if (!dashed) {
-            graphics.moveTo(sx, sy).lineTo(tx, ty);
-            return;
-          }
-          const dx = tx - sx;
-          const dy = ty - sy;
-          const length = Math.sqrt(dx * dx + dy * dy);
-          if (length === 0) return;
-          const ux = dx / length;
-          const uy = dy / length;
-          for (let start = 0; start < length; start += 8) {
-            const end = Math.min(start + 4, length);
-            graphics
-              .moveTo(sx + ux * start, sy + uy * start)
-              .lineTo(sx + ux * end, sy + uy * end);
-          }
-        };
-
-        for (const link of links) {
-          const highlighted = selectedFileKey === link.sourceKey;
-          const alpha = highlighted ? 1 : 0.6;
-          const key = `${link.color}|${link.width}|${link.dashed ? 1 : 0}|${alpha}`;
-          let entry = byStyle.get(key);
-          if (!entry) {
-            const graphics = new Graphics();
-            entry = { graphics, alpha };
-            byStyle.set(key, entry);
-            pixiLayer.addChild(graphics);
-          }
-          addLine(
-            entry.graphics,
-            link.sx,
-            link.sy,
-            link.tx,
-            link.ty,
-            link.dashed,
-          );
-        }
-
-        for (const [key, entry] of byStyle) {
-          const [color, width] = key.split("|");
-          entry.graphics.stroke({
-            width: Number(width),
-            color,
-            alpha: entry.alpha,
-            cap: "butt",
-          });
-        }
-      }
-
-      pixiLayer.position.set(transformRef.current.x, transformRef.current.y);
-      pixiLayer.scale.set(transformRef.current.k);
-      pixiApp.renderer.render(pixiApp.stage);
-    }
 
     function drawBase() {
       if (!context) return;
@@ -3537,7 +3555,7 @@ function App() {
       // WebKitGTK. Zoom detail returns 160 ms after the last wheel event;
       // drag detail returns on mouseup.
       const drawEdges =
-        pixiReady ||
+        pixiReadyRef.current ||
         !(wheelActive || dragActive) ||
         filteredEdges.length <= 1500;
       const hoveredNodes = hoveredNodeRef.current;
@@ -3667,7 +3685,7 @@ function App() {
         };
 
         const flushSegments = () => {
-          if (pixiReady && viewMode === "poly-blocks") return;
+          if (pixiReadyRef.current && viewMode === "poly-blocks") return;
           segmentBuckets.forEach((bucket) => {
             const points = bucket.points;
             if (points.length === 0) return;
@@ -4019,7 +4037,7 @@ function App() {
         flushSegments();
 
         fileLevelEdgesRef.current = fileEdgeLines;
-        syncPixiEdges(fileEdgeLines, selectedFileKey);
+        syncPixiEdges(fileEdgeLines, selectedFileKey, viewMode);
 
         // Draw edge labels for hovered file-level edges
         fileEdgeLines.forEach((flEdge) => {
@@ -4106,7 +4124,9 @@ function App() {
         // Zoom gesture: nodes and groups are enough detail while moving.
         fileLevelEdgesRef.current = [];
       }
-      if (pixiReady && viewMode !== "poly-blocks") syncPixiEdges([], null);
+      if (pixiReadyRef.current && viewMode !== "poly-blocks") {
+        syncPixiEdges([], null, viewMode);
+      }
 
       // Draw collision and group bounding circles in polygon view
       if (viewMode !== "edges" && viewMode !== "poly-blocks") {
@@ -4710,7 +4730,7 @@ function App() {
     const handleMouseDown = (event: MouseEvent) => {
       // Check if middle mouse button or shift key for panning
       if (event.button === 1 || event.shiftKey) {
-        if (!pixiReady) capturePanSnapshot();
+        if (!pixiReadyRef.current) capturePanSnapshot();
         clearOverlay();
         isPanning = true;
         panStart = { x: event.clientX, y: event.clientY };
@@ -4966,7 +4986,6 @@ function App() {
     canvas.addEventListener("contextmenu", handleContextMenu);
 
     return () => {
-      cancelled = true;
       if (drawFrame !== null) {
         cancelAnimationFrame(drawFrame);
         drawFrame = null;
@@ -4978,12 +4997,6 @@ function App() {
       if (wheelTimer !== null) {
         clearTimeout(wheelTimer);
         wheelTimer = null;
-      }
-      if (pixiApp) {
-        pixiReady = false;
-        pixiLayer = null;
-        pixiApp.destroy(true, { children: true });
-        pixiApp = null;
       }
       window.removeEventListener("resize", handleResize);
       if (simulationRef.current) {
