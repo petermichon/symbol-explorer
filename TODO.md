@@ -10,9 +10,12 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   tag matrices are not followed. Add when a real project needs them.
 
 - [ ] **Renderer: static scene + interaction overlay** — value 4 / effort 4
-  Culling, stroke batching and CSS-transform gestures are in. The remaining
-  cost is full-scene repaints for hover, selection, node drags and the final
-  gesture redraw. Split the static graph (canvas) from an interaction overlay
+  Culling and stroke batching are in. Moving pan/zoom to a CSS transform on the
+  canvas element was tried and reverted: it magnified a fixed bitmap (blur),
+  used the transformed `getBoundingClientRect` as the wheel anchor (zoom
+  drift), and only transformed a rendered snapshot (blank edges until settle).
+  The remaining cost is full-scene repaints for wheel zoom, hover, selection and
+  node drags. Split the static graph (canvas) from an interaction overlay
   (labels, highlighted edges) so hovering does not repaint 18k edges. WebGL
   edges are the alternative if that is not enough. This is structural work,
   not micro-optimization; defer until lag is a real blocker.
