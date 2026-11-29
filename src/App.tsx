@@ -125,6 +125,8 @@ function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const pixiHostRef = useRef<HTMLDivElement>(null);
+  const geometryVersionRef = useRef(0);
+  const lastEdgeBuildVersionRef = useRef(-1);
   const canvasRectRef = useRef<{
     left: number;
     top: number;
@@ -734,6 +736,7 @@ function App() {
   // Sync selectedNodeId to ref for use in draw function
   useEffect(() => {
     selectedNodeRef.current = selectedNodeId;
+    geometryVersionRef.current++;
     if (drawRef.current) {
       drawRef.current();
     }
@@ -1715,6 +1718,8 @@ function App() {
   useEffect(() => {
     webglEdgesRef.current = webglEdges;
     localStorage.setItem("webglEdges", webglEdges ? "1" : "0");
+    // Force a fresh Pixi build when the layer is re-enabled.
+    lastEdgeBuildVersionRef.current = -1;
     drawRef.current?.();
   }, [webglEdges]);
 
@@ -1851,6 +1856,7 @@ function App() {
       pixiAppRef.current = instance;
       pixiLayerRef.current = layer;
       pixiReadyRef.current = true;
+      lastEdgeBuildVersionRef.current = -1;
       drawRef.current?.();
     };
     void init().catch((error) => console.error("Pixi init failed:", error));
@@ -1886,6 +1892,9 @@ function App() {
     if (!context) return;
     const overlay = overlayCanvasRef.current;
     const overlayContext = overlay?.getContext("2d") ?? null;
+
+    // Data, filters or view mode changed: force a fresh edge build.
+    geometryVersionRef.current++;
 
     const dpr = window.devicePixelRatio || 1;
     dprRef.current = dpr;
@@ -2181,6 +2190,7 @@ function App() {
     simulationRef.current = simulation;
 
     simulation.on("tick", () => {
+      geometryVersionRef.current++;
       if (viewMode === "poly-blocks") {
         filteredNodes.forEach((node: any) => {
           if (node._snapTarget) {
@@ -3638,10 +3648,18 @@ function App() {
       // move, which is the difference between ~30 fps and ~60 fps in
       // WebKitGTK. Zoom detail returns 160 ms after the last wheel event;
       // drag detail returns on mouseup.
+      const pixiEdgeMode =
+        pixiReadyRef.current && webglEdgesRef.current;
+      const denseGraph = filteredEdges.length > 1500;
       const drawEdges =
-        (pixiReadyRef.current && webglEdgesRef.current) ||
+        (pixiEdgeMode && !(dragActive && denseGraph)) ||
         !(wheelActive || dragActive) ||
-        filteredEdges.length <= 1500;
+        !denseGraph;
+      const geometryChanged =
+        lastEdgeBuildVersionRef.current !== geometryVersionRef.current;
+      // On camera-only changes (zoom) the cached WebGL geometry is reused.
+      const buildEdges =
+        drawEdges && (!pixiEdgeMode || geometryChanged);
       const hoveredNodes = hoveredNodeRef.current;
       const hoveredNodeId = Array.isArray(hoveredNodes)
         ? hoveredNodes[0]?.id
@@ -3680,7 +3698,17 @@ function App() {
         viewMode === "poly-solid" ||
         viewMode === "poly-blocks";
 
-      if (drawEdges) {
+      if (!buildEdges && pixiEdgeMode) {
+        if (dragActive) {
+          // Dense node/group drag: hide the edge layer instead of rebuilding
+          // all of its geometry on every pointer move.
+          syncPixiEdges([], null, viewMode);
+        } else {
+          // Camera-only zoom: only move the cached geometry.
+          syncPixiCamera();
+        }
+      }
+      if (buildEdges) {
       if (isGroupingMode) {
         // Group edges by file-to-file connections for namespace imports
         const fileToNodes = new Map<string, any[]>();
@@ -4210,9 +4238,12 @@ function App() {
           context.globalAlpha = 1;
         });
       }
-      } else {
-        // Zoom gesture: nodes and groups are enough detail while moving.
+      } else if (!pixiEdgeMode) {
+        // Canvas2D gesture LOD: the cached WebGL geometry does not exist.
         fileLevelEdgesRef.current = [];
+      }
+      if (buildEdges) {
+        lastEdgeBuildVersionRef.current = geometryVersionRef.current;
       }
       if (pixiReadyRef.current && viewMode !== "poly-blocks") {
         syncPixiEdges([], null, viewMode);
@@ -4671,6 +4702,9 @@ function App() {
             simulationRef.current.stop();
           }
         }
+      }
+      if (draggedEmptyModule || draggedGroup || draggedNode) {
+        geometryVersionRef.current++;
       }
       if (draggedEmptyModule) {
         const anchor = emptyModulePositionsRef.current.get(draggedEmptyModule);
