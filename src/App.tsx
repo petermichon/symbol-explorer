@@ -1708,6 +1708,16 @@ function App() {
     runningInTauri,
   ]);
 
+  function syncPixiCamera(): boolean {
+    const app = pixiAppRef.current;
+    const layer = pixiLayerRef.current;
+    if (!pixiReadyRef.current || !app || !layer) return false;
+    layer.position.set(transformRef.current.x, transformRef.current.y);
+    layer.scale.set(transformRef.current.k);
+    app.renderer.render(app.stage);
+    return true;
+  }
+
   function syncPixiEdges(
     links: typeof fileLevelEdgesRef.current,
     selectedFileKey: string | null,
@@ -1788,9 +1798,7 @@ function App() {
       }
     }
 
-    layer.position.set(transformRef.current.x, transformRef.current.y);
-    layer.scale.set(transformRef.current.k);
-    app.renderer.render(app.stage);
+    syncPixiCamera();
   }
 
   useEffect(() => {
@@ -4607,7 +4615,13 @@ function App() {
         transformRef.current.x += dx;
         transformRef.current.y += dy;
         panStart = { x: event.clientX, y: event.clientY };
-        if (!blitPanSnapshot()) drawInteractive();
+        if (blitPanSnapshot()) {
+          // The base snapshot covers groups/nodes; move the WebGL edges by
+          // the same camera transform instead of rebuilding them.
+          syncPixiCamera();
+        } else {
+          drawInteractive();
+        }
         return;
       }
 
@@ -4803,7 +4817,7 @@ function App() {
     const handleMouseDown = (event: MouseEvent) => {
       // Check if middle mouse button or shift key for panning
       if (event.button === 1 || event.shiftKey) {
-        if (!pixiReadyRef.current) capturePanSnapshot();
+        capturePanSnapshot();
         clearOverlay();
         isPanning = true;
         panStart = { x: event.clientX, y: event.clientY };
