@@ -3,7 +3,7 @@
   "productName": "Symbol Explorer",
   "mainBinaryName": "symbol-explorer",
   "version": "0.1.0",
-  "identifier": "com.petermichon.symbol-explorer",
+  "identifier": "io.github.pxmr.symbol-explorer",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",

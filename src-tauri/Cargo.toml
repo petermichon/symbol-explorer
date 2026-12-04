@@ -2,7 +2,7 @@
 name = "app"
 version = "0.1.0"
 description = "Symbol access coverage for TypeScript and Go codebases"
-authors = ["Peter Michon"]
+authors = ["The Symbol Explorer Authors"]
 license = "Apache-2.0"
 repository = "https://github.com/pxmr/symbol-explorer"
 edition = "2024"
