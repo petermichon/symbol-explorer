@@ -66,3 +66,7 @@ Deferred work for Symbol Explorer, from the initial triage. Ratings are
   extractor.
 - **Go extractor before the TS JSON contract.** Reordered: prove the schema
   with the TS extractor first.
+
+## GitHub rename
+
+- [ ] Update the Go module path in `go-extractor/go.mod:1`, `src-tauri/Cargo.toml:7` and `README.md:33`; update the `origin` remote.
