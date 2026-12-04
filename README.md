@@ -30,7 +30,7 @@ npm install
 npm run dev
 ```
 
-Or run it through [devhost](https://github.com/petermichon/devhost) on a stable origin:
+Or run it through [devhost](https://github.com/pxmr/devhost) on a stable origin:
 
 ```bash
 npm run dev:host
